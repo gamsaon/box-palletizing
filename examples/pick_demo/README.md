@@ -41,6 +41,35 @@ python examples/pick_demo/run.py --gui-test --preview my_pick_preview.png
 - `G2`는 명령 개도다. 실제 접촉 후 팁 간격이나 힘을 나타내지 않는다.
 - `motion_allowed=False`가 유지된다. 이 실행에는 MoveIt 계획, ROS 발행, CAN 연결, 모터 기동이 없다.
 
+### 두 물체를 인계하는 순서
+
+위 명령을 실행하면 네 장면에 이어 [pair_replay.py](pair_replay.py)가 첫 장면의 상자와 원기둥을 다시 그린다. 기존 녹화 영상이나 진행 신호를 읽지 않는다.
+
+1. 두 칸에서 15쌍씩 처리한 결과를 [auto_supply.py](../../pc_link/auto_supply.py)에서 ID와 팀 규격으로 변환한다. 합성 관측은 `isolated`로 구분한다.
+2. [nero_feed.py](../../pc_link/nero_feed.py)와 [auto_station.py](../../pc_link/auto_station.py)가 같은 프로세스 안에서 요청과 저장 응답을 주고받는다. ②의 `NERO_01_2`와 ④의 `NERO_01_4`를 임시 SQLite에 저장한 후 첫 응답을 누락시킨다. 재전송해도 두 건만 남고 각 ID로 다시 조회할 수 있어야 한다.
+3. [pair_cycle.py](../../rgbd_training/pair_cycle.py)에서 ④의 처리와 원위치 복귀를 모의한다. ④가 비고 ②에 같은 상자가 남은 영상을 새로 그려 ②를 확인한다. 이어서 두 칸 모두 빈 영상이 들어와야 새 묶음을 받을 수 있다.
+
+정상 실행 시 아래 두 줄을 볼 수 있다. 첫 줄의 순서는 저장 목록, 두 번째 줄의 순서는 모의 집기 순서다.
+
+```text
+Pair replay | SQLite 2 -> 4 | 2 IDs | duplicate ignored | no motion
+Pair replay | simulated pickup 4 -> 2 | both empty | waiting for batch 2
+```
+
+`--test`는 13개 규격의 26가지 자세를 두 칸에서 일곱 각도로 바꿔 파지점 계산을 검증한다. 육각기둥은 모서리가 G2 팁 설계의 V자 홈과 나란한지도 검사한다. 이 시험은 도형과 좌표 계산을 검증하며 364가지 실물 파지 시험을 뜻하지 않는다.
+
+### 하부 촬영과 안착 위치 미리보기
+
+저장소 최상위에서 아래 명령을 실행한다. 지름 72 mm, 높이 110 mm 원기둥을 이미 들어 올렸다고 가정하고 하부 카메라 위 3초 정지와 안착 전 손끝 위치를 표시한다. `q`와 Enter로 모의를 중단할 수 있다.
+
+```bash
+python inspection_demo/transfer_preview.py --model C3 --bottom-z 165
+```
+
+[transfer_preview.yaml](../../inspection_demo/transfer_preview.yaml)과 [field_setup.example.yaml](../../inspection_demo/field_setup.example.yaml)의 설계 예시만 읽는다. 이 명령은 카메라를 켜거나 로봇을 움직이지 않는다. 실제 위치, 충돌, 도달 여부는 따로 확인해야 한다.
+
+[bottom_camera.py](../../pc_link/bottom_camera.py)는 별도 ROS 2 하부 촬영 모듈이다. 촬영 요청 후 새 영상 저장을 확인하면 요청 ID와 촬영 응답을 돌려준다. 영상 미리보기는 양쪽에 모두 `--video`를 지정한 경우에 사용한다. 촬영 응답의 `PENDING`은 라벨 판독 전 상태다. 기본 예제는 이 모듈을 실행하지 않는다.
+
 ## 2. 노트북에서 사용한 코드의 흐름
 
 | 단계 | 처리 | 구현 |
@@ -54,6 +83,16 @@ python examples/pick_demo/run.py --gui-test --preview my_pick_preview.png
 | 실물 실행 | 화면에서 경로를 검토한다. G2 열기, 상공 접근, 수직 하강, 닫기와 지지 확인, 수직 인양을 나눠 처리한다. | [moveit_window.py](../../rgbd_training/moveit_window.py), [camera_hover.py](../../inspection_demo/camera_hover.py), [camera_pick.py](../../inspection_demo/camera_pick.py), [pick_gripper.py](../../inspection_demo/pick_gripper.py) |
 
 초기 YOLO 분할 실험은 [train.py](../../rgbd_training/train.py)와 [surfaces.py](../../rgbd_training/surfaces.py)에 남아 있다. 위에서 실행한 최종 RGB-D 분류 경로에는 초기 외부 YOLO 가중치가 필요 없다. 훈련 원본 영상과 실험별 중간 저장물이 없어 모든 과거 훈련 실행을 이 저장소만으로 재현할 수는 없다.
+
+### 학습·검증 소스
+
+| 작업 | 관련 코드 |
+|---|---|
+| 장면 배치와 합성 | [scene_hour.py](../../rgbd_training/scene_hour.py), [verify_scenes.py](../../rgbd_training/verify_scenes.py) |
+| 증강·학습과 색상별 모델 비교 | [augment_catalog.py](../../rgbd_training/augment_catalog.py), [train_hour.py](../../rgbd_training/train_hour.py), [run_color_pose.py](../../rgbd_training/run_color_pose.py) |
+| 각도와 위치에 따른 오차 검사 | [angle_audit.py](../../rgbd_training/angle_audit.py), [audit_scene_centers.py](../../rgbd_training/audit_scene_centers.py), [rotation_replay.py](../../rgbd_training/rotation_replay.py) |
+
+학습용 코드는 실험 기록으로 공개했다. 기준면, 촬영 데이터, 이전 단계의 학습 결과와 GPU 환경이 필요한 작업이 포함된다. [프로젝트 보고서](../../docs/project_report.md)에는 개발 과정과 최종 시험을 구분해 정리했다.
 
 ### G2 명령을 계산한 예
 

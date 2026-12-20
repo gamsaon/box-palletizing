@@ -1,0 +1,22 @@
+# 실물 제어와 분리한 하부 촬영·안착 미리보기. 단위 mm와 °.
+preview_only: true
+frame: base_link
+# 하부 촬영 위치에 도착하고 정지가 확인된 시점부터 기다릴 초 단위 시간.
+# 양수만 허용한다. 시간 경과는 라벨 판독이나 사진 취득 성공을 뜻하지 않는다.
+label_wait_seconds: 3.0
+# 정지한 투입 받침 중심에서 초록판 중심 방향으로 약 100 mm 이동한 예시.
+# 카메라 렌즈 위치가 아닌, 바닥면을 보여줄 때 물체의 수평 중심이다.
+label_object_xy_mm: [237.907592, -162.350954]
+# 받침은 field_setup.example.yaml의 station_alignment_xyz_mm을 참조한다.
+# Z는 물체의 밑면 기준으로 선택한 인양 높이를 유지한다.
+
+# 아래는 이후 MoveIt 실측 기록용이다. 미리보기에서 읽거나 적용하지 않는다.
+measured:
+  # 하부 카메라 위에서 멈춘 tcp_link의 자세와 당시 파지한 물체.
+  label_tcp_xyz_mm: null
+  label_tcp_rpy_deg: null
+  label_object_size_mm: null
+  label_object_height_mm: null
+  # 검사대 회전축과 구분한, 정지한 투입 받침의 상면 중앙.
+  station_input_xyz_mm: null
+  station_input_rpy_deg: null

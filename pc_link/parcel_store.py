@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 MAX_BYTES = 32768
+LIVE_ZONES = frozenset((2, 4))
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LABELS = {"UNKNOWN", "NORMAL", "HEAVY", "FRAGILE"}
 TYPES = re.compile(r"B[1-6]|C[1-4]|H[1-3]|UNKNOWN")
@@ -85,8 +86,8 @@ def envelope(packet, kinds, limit=6):
     return rows
 
 
-def validate(packet):
-    rows = envelope(packet, ("grid", "replay", "manual"))
+def validate(packet, *, pair=False):
+    rows = envelope(packet, ("grid",) if pair else ("grid", "replay", "manual"))
     ids, zones = set(), set()
     for row in rows:
         fields = {"id", "type", "height", "pose", "location", "label"}
@@ -123,7 +124,9 @@ def validate(packet):
                 check(len(dims) == (3 if family == "cuboid" else 2), "dimension count mismatch")
                 index = 0 if family != "cuboid" and o["posture"].startswith("lying") else -1
                 check(o["height_mm"] == dims[index], "height does not match posture")
-    if packet["kind"] != "manual":
+    if pair:
+        check(zones == LIVE_ZONES, "pair must include zones 2 and 4")
+    elif packet["kind"] != "manual":
         check(zones == {1, 2, 3, 4}, "grid must include all four zones")
     text = encode(packet)
     check(len(text) <= MAX_BYTES, "message too large")
@@ -168,9 +171,9 @@ def open_store(path):
     return db
 
 
-def store(db, packet):
+def store(db, packet, *, pair=False):
     """ACK only after the entire snapshot has been committed."""
-    text = validate(packet)
+    text = validate(packet, pair=pair)
     digest = sha(text)
     key = packet["from_ip"], packet["to_ip"], packet["batch"]
     revision = packet["revision"]

@@ -33,6 +33,7 @@ def prepare(root):
         folder.mkdir()
         for path in (PROJECT/folder.name).glob('*.py'):
             shutil.copyfile(path, folder/path.name)
+    shutil.copyfile(PROJECT/'inspection_demo/g2_pick_tip.stl', field/'g2_pick_tip.stl')
     manifest = json.loads((HERE/'manifest.json').read_text())
     if (manifest['demo_only'] is not True or digest(HERE/'paper.npz') != manifest['reference']
             or digest(vision/'field_hierarchy.py') != manifest['source']):
@@ -70,6 +71,12 @@ def prepare(root):
                supply_xyz_mm=[0, -320, 0], supply_rpy_deg=[0, 0, 0])
     (field/'field_setup.yaml').write_text(yaml.safe_dump(cfg))
     shutil.copyfile(HERE/'synthetic.py', vision/'synthetic.py')
+    shutil.copyfile(HERE/'pair_replay.py', vision/'pair_replay.py')
+    link = root/'pc_link'
+    link.mkdir()
+    for name in ('auto_station', 'auto_supply', 'nero_feed', 'parcel_store', 'parcel_link',
+                 'inspection_result', 'grid_adapter'):
+        shutil.copyfile(PROJECT/'pc_link'/f'{name}.py', link/f'{name}.py')
 
 
 def main():
@@ -95,6 +102,7 @@ def main():
         if args.test:
             print('Offline geometry and simulated gripper tests', flush=True)
             run('inspection_demo', '-m', 'unittest', '-b', 'test_pick_geometry', 'test_pick_gripper')
+            run('rgbd_training', '-m', 'unittest', '-b', 'test_grasp_preview.Geometry')
         if args.gui_test:
             print('Offscreen operator window with a fake controller', flush=True)
             run('rgbd_training', '-m', 'unittest', '-b', 'test_pick_window')

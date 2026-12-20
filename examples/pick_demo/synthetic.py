@@ -157,6 +157,8 @@ def main():
                   f"closing {row['closing_deg']:.2f} deg, pick Z {pick.tcp_z_mm:.1f} mm, "
                   f"G2 {stroke:.2f} mm, lift Z {pick.lift_z_mm:.1f} mm, motion_allowed=False")
 
+    from pair_replay import replay
+    replay(estimator, render, scenes[0][0])
     if len(sys.argv) == 2:
         write_preview(tiles, sys.argv[1])
 

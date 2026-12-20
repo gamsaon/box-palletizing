@@ -36,7 +36,11 @@ def source_object(path, local_ip, batch, object_id, source_ip=None, source_revis
         db.close()
     check(sha(payload) == digest, "supply digest mismatch")
     packet = decode(payload)
-    check(validate(packet) == payload, "noncanonical supply snapshot")
+    # Both source formats can be read back by ID. The legacy receiver
+    # still accepts a four-zone grid only, unless explicitly in pair mode.
+    rows = packet.get("objects") if isinstance(packet, dict) else None
+    pair = kind == "grid" and isinstance(rows, list) and len(rows) == 2
+    check(validate(packet, pair=pair) == payload, "noncanonical supply snapshot")
     check((packet["from_ip"], packet["to_ip"], packet["batch"], packet["revision"],
            packet["kind"]) == (sender, receiver, batch, rev, kind), "supply index mismatch")
     item = next((o for o in packet["objects"] if o["id"] == object_id), None)
