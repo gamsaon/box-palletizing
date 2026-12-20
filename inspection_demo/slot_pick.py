@@ -20,10 +20,10 @@ from rclpy.time import Time
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import Header, String
 
-from g2_effort import reference
+from g2_effort import GripStop, reference
 from field_pick import (FieldMission, NoPath, SUPPORT, angle_error, collision, offset, pose, remove,
                         supply_surface, workspace_objects)
-from field_runtime import (BASE, CONFIG, FINGERS, JAWS, MAX_STROKE, OPTICAL, dimension,
+from field_runtime import (BASE, CONFIG, FINGERS, JAWS, OPTICAL, dimension,
                            frame_pose, slot_tip_config, values)
 from object_identity import identify_object
 from shape_hover import PrismTarget, VISION_TOPIC, prism_mesh
@@ -318,8 +318,9 @@ class SlotMission(FieldMission):
 
     def opening(self, width, margin):
         zero = dimension(self.cfg, 'jaw_zero_gap_mm')
-        stroke = min(width+margin-zero, MAX_STROKE)
-        if not 0 < stroke <= MAX_STROKE or zero+stroke-width < .008:
+        gap = min(width+margin, zero+GripStop.OPEN_MM/1000)
+        stroke = GripStop.stroke_for_gap(gap, zero)
+        if gap-width < .008:
             raise ValueError('목표 물체 너비에 팁당 4 mm 이상 여유를 확보할 수 없습니다.')
         actual = self.valid_start()
         measured = values(actual.joint_state, JAWS)
@@ -333,7 +334,7 @@ class SlotMission(FieldMission):
             valid = self.call(self.valid, GetStateValidity.Request(robot_state=state))
             if not valid.valid:
                 raise RuntimeError('현재 자세에서 목표 개도로 바꾸면 충돌합니다.')
-        return zero+stroke, state
+        return gap, state
 
     def monitor(self):
         super().monitor()
@@ -383,8 +384,8 @@ class SlotMission(FieldMission):
         contact, hover, tip = self.install_scene(snap, self.cfg['hover_above_top_mm'], band)
         open_gap, state = self.opening(t.width/1000, dimension(self.cfg, 'open_margin_mm'))
         close_gap = t.width/1000-dimension(self.cfg, 'close_inset_mm')
-        if grip and close_gap < dimension(self.cfg, 'jaw_zero_gap_mm'):
-            raise ValueError('이 물체 폭에서는 설정 접촉 여유만큼 닫을 수 없습니다.')
+        if grip:
+            GripStop.stroke_for_gap(close_gap, dimension(self.cfg, 'jaw_zero_gap_mm'))
         print(f'{self.key} {item.identity} · 물림 높이 {t.height/2:.1f} mm · 팁 끝 바닥 높이 '
               f'{t.height/2-band:.1f} mm · 개방 {open_gap*1000:.1f} mm', flush=True)
         hover, tip, approach, descent = self.route(state, hover, tip)

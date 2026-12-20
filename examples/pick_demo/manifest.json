@@ -1,0 +1,11 @@
+{
+  "demo_only": true,
+  "reference": "b38891461bd8b18e743d81616458027f5ba0869d2cb5914f7756ff0c3c5ab9e4",
+  "source": "ae62574b45d623e007039d1c2625e69c55435e463debe7d8b1e0e17a979b44d5",
+  "weights": {
+    "black.pt": "c9124e25f4cd960f7ec58fe69fc37e7e2d4a5e8004b98063ca42c0197b2de5fe",
+    "white.pt": "11a0e60eb5700034676a54a3fb164a14fcb86c710ef80db0d1913facaef05286",
+    "joint.pt": "18bd0bf37302ada10d75644305eca419f367c6a0e0ae6f6e35767cab9e6ec094",
+    "box_catalog.pt": "8b2078b2a1fb8e96fd27965ea55f9661ddb9ff7cbd51050d49a4119a7d1282e5"
+  }
+}

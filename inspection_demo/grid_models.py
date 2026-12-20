@@ -12,6 +12,10 @@ _IDS = {"B1": "OBJ_001", "B3": "OBJ_002", "C4": "OBJ_003", "H1": "OBJ_004"}
 _MEASURED = {"B3": (55, 57, 71), "H1": (51, 70)}
 SAMPLES = {key: (_IDS.get(key), _MEASURED.get(key, dims))
            for family in MODELS.values() for key, dims in family.items()}
+# Operator-measured sample for the temporal viewer, separate from the 13 STL
+# models and their IDs. A lying prism rests on one of its rectangular faces.
+FIELD_SAMPLES = {"H60x70": (None, (60, 70))}
+PREVIEW_SAMPLES = {**SAMPLES, **FIELD_SAMPLES}
 
 
 @dataclass(frozen=True)
@@ -62,8 +66,8 @@ class Pose:
                     depth_support_px=int(support), outline=hull.reshape(-1, 2).tolist())
 
 
-def poses():
-    for key, (_, dims) in SAMPLES.items():
+def poses(samples=SAMPLES):
+    for key, (_, dims) in samples.items():
         if key.startswith("B"):
             for w, l, h in box_faces(dims):
                 pose = "upright_cuboid" if h == max(dims) else "lying_cuboid"
@@ -80,6 +84,7 @@ def poses():
 
 
 CATALOG = [(spec, spec.vertices()) for spec in poses()]
+FIELD_POSES = tuple(poses(FIELD_SAMPLES))
 _ANGLES = np.arange(36)*(np.pi/18)
 _DIRECTIONS = np.stack([np.cos(_ANGLES), np.sin(_ANGLES)])
 

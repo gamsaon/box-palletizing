@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from scipy.spatial import ConvexHull
 
-from grid_models import CATALOG
+from grid_models import CATALOG, FIELD_POSES
 from object_identity import TOLERANCE_MM
 
 # Same axial body extent as side_entry.G2_BODY_FACE_MM. Keep this display
@@ -24,6 +24,8 @@ def profiles(item):
     """Only unambiguous upright/lying support configurations have a single Z."""
     model, pose = item["model"], item["pose"]
     candidates = [s for s, _ in CATALOG if s.code == model and s.pose == pose]
+    if item.get("method") == "surface_model":
+        candidates.extend(s for s in FIELD_POSES if s.code == model and s.pose == pose)
     choices = item.get("height_choices_mm") or [item.get("nominal_height_mm")]
     if choices != [None]:
         return [s for s in candidates if s.height in choices]

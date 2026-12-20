@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import tempfile
 from threading import Thread
+from types import SimpleNamespace
 from subprocess import TimeoutExpired
 from unittest.mock import patch
 
@@ -191,10 +192,29 @@ def main():
             mission.run_once()
             assert not (peer.commands or peer.writes or peer.reserved)
             print('PASS 준비 검사만 실행, 명령 없음')
+            # The initial 71.984 mm reading is valid feedback, never a new target.
+            zero = cfg['jaw_zero_gap_mm']/1000
+            for gap in (zero+.003, zero+.072):
+                try:
+                    mission.jaws(gap)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('out-of-range G2 target accepted')
+            for plan in (SimpleNamespace(width=31., gap=zero+.071),
+                         SimpleNamespace(width=63., gap=zero+.072)):
+                try:
+                    mission.grasp_widths(plan)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid G2 preflight accepted')
+            assert not (peer.commands or peer.writes or peer.reserved)
             with patch('field_pick.check_effort', wraps=check_effort) as judge:
                 mission.run_once(True)
                 assert [c.args[0] for c in judge.call_args_list] == ['grip', 'release']
             assert len(peer.commands) == 3 and peer.writes and not peer.reserved
+            assert all(.003 < stroke <= .071 for stroke in peer.commands)
             mission.verify_part(False)
             assert any('이전 물체' in x for x in mission.preflight(True))
             print('PASS 원기둥 이송·개방·퇴피·복귀, 부하 2회, 중복 투입 차단')

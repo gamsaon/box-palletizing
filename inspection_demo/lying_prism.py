@@ -110,7 +110,8 @@ def _visible_faces(vertices, projected, k, depth, mask, x, y, w, h):
     return {"top_mask": top, "side_mask": side, "unknown_mask": (mask != 0) & ~(top.astype(bool) | side.astype(bool))}
 
 
-def fit_lying_prism(image, depth, k, mask, floor_from_camera, origin_xy, floor_coeffs):
+def fit_lying_prism(image, depth, k, mask, floor_from_camera, origin_xy, floor_coeffs,
+                    *, preview_outline=False):
     """Infer unknown length, height, axis and center from two RGB outlines and RGB-D.
 
     Call on a YOLO hexagonal-prism mask with aligned optical Z in metres. The local
@@ -213,7 +214,14 @@ def fit_lying_prism(image, depth, k, mask, floor_from_camera, origin_xy, floor_c
     quality.update(top_depth_height_m=top, flank_depth_drop_m=drops.tolist())
     if abs(height-top) > max(.005, .18*height):
         return _failure("depth and projected hex prism height disagree", True, **observed, **quality)
-    if np.any(drops < max(.003, .065*height)) or np.any(drops > .58*height):
+    rejected = (drops < max(.003, .065*height)) | (drops > .58*height)
+    if np.any(rejected):
+        # Keep the pose invalid. The optional display can compare the RGB
+        # outline with the catalogue, without filling any valid grasp fields.
+        if preview_outline and rejected.sum() == 1 and np.isfinite(drops).all():
+            quality["outline_candidate"] = dict(length_m=float(length), height_m=float(height),
+                                                 center_camera_m=base + normal*(height/2.),
+                                                 closing_axis_camera=across)
         return _failure("depth does not confirm two sloping hex prism faces", True, **observed, **quality)
     # Give the undirected axis a repeatable sign in camera coordinates.
     if axis[np.argmax(np.abs(axis))] < 0:

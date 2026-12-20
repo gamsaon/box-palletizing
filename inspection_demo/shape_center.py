@@ -480,7 +480,7 @@ class CameraNode(Node):
         # Recheck discovery so a later camera or bag with best-effort QoS still matches.
         for stream, input_filter in zip(("color/image_raw", "aligned_depth_to_color/image_raw"), self.inputs):
             topic = f"{PREFIX}/{stream}"
-            publishers = self.get_publishers_info_by_topic(topic)
+            publishers = self.get_publishers_info_by_topic(self.resolve_topic_name(topic))
             old = self.image_subs.get(topic)
             if not publishers and old:
                 continue

@@ -3,3 +3,8 @@
 *.zip binary
 *.pdf binary
 *.png binary
+*.pt binary
+*.npz binary
+# field_verify checks the source digest at load time.
+rgbd_training/field_hierarchy.py text eol=lf
+*.sh text eol=lf

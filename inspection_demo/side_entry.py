@@ -23,6 +23,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 from field_pick import NoPath, angle_error, matrix, remove
 from field_runtime import (ARM_JOINTS, BASE, CONFIG, JAWS, MAX_STROKE, OPTICAL, dimension, fresh,
                            frame_pose, slot_tip_config, values)
+from g2_effort import GripStop
 from object_identity import MODELS, TOLERANCE_MM
 from slot_pick import MAX_AGE_NS, SlotMission, endpoint, target_on_surface
 
@@ -33,6 +34,11 @@ CAD_RECESS_MM = 65. - 45.
 G2_BODY_FACE_MM = 67.3
 LABELS = ('overhead approach', 'vertical descent to side faces')
 JOINTS = ARM_JOINTS + JAWS
+SLOW_RATE = .15
+SLOW_STRETCH = 2.5
+LOCAL_SPEEDUP = 2.
+LOCAL_RATE = SLOW_RATE * LOCAL_SPEEDUP  # rad/s
+LOCAL_ACCEL = 5.  # rad/s², all seven axes in agx_arm_moveit/config/joint_limits.yaml
 
 
 def slow_approach(segment):
@@ -50,7 +56,7 @@ def slow_approach(segment):
     # Limit waypoint velocities and segment averages. Neither setting changes
     # the controller's error limits or the drive-side speed setting.
     peak = max(rates.max(), speeds.max(initial=0.))
-    scale = max(2.5, peak / .15)
+    scale = max(SLOW_STRETCH, peak / SLOW_RATE)
     for p, t in zip(pts, times):
         ns = round(t * scale * 1e9)
         p.time_from_start = Duration(sec=ns//10**9, nanosec=ns%10**9)
@@ -58,6 +64,90 @@ def slow_approach(segment):
         p.accelerations = [a / (scale * scale) for a in p.accelerations]
     print(f'Joint rate {peak:.3f} -> {peak/scale:.3f} rad/s; duration x{scale:.2f}', flush=True)
     return traj, ns / 1e9
+
+
+def _spline_peaks(dt, q, v, a):
+    """Bound the controller's cubic or quintic interpolation, including between knots."""
+    dt = dt[:, None]
+    mean = np.diff(q, axis=0) / dt
+    # Bezier velocity controls sum to degree * mean. Work with differences
+    # to avoid subtracting almost equal absolute positions on short segments.
+    left, right = v[:-1], v[1:]
+    if a is None:
+        controls = np.stack((left, 3*mean-left-right, right))
+    else:
+        u, w = left + a[:-1]*dt/4, right - a[1:]*dt/4
+        controls = np.stack((left, u, 5*mean-left-u-w-right, w, right))
+    acceleration = (len(controls)-1)*np.diff(controls, axis=0)/dt
+
+    def bound(points):
+        # Split once at 1/2. Both halves stay in their own control hull,
+        # giving a tighter upper bound than the original full segment.
+        peak = 0.
+        while len(points):
+            peak = max(peak, np.abs(points[0]).max(), np.abs(points[-1]).max())
+            points = (points[:-1] + points[1:]) / 2
+        return peak
+
+    return bound(controls), bound(acceleration)
+
+
+def local_approach(segment):
+    """Retime a local arm leg once, before its path checks and preview."""
+    traj, _ = segment
+    line, multi = traj.joint_trajectory, traj.multi_dof_joint_trajectory
+    pts, n = line.points, len(ARM_JOINTS)
+    if (len(line.joint_names) != n or set(line.joint_names) != set(ARM_JOINTS)
+            or multi.joint_names or multi.points or len(pts) < 2):
+        raise NoPath('단독 운전은 NERO 7축 경로만 지원합니다.')
+    has_accel = bool(pts[0].accelerations)
+    if any(len(p.positions) != n or len(p.velocities) != n or p.effort
+           or len(p.accelerations) != (n if has_accel else 0) for p in pts):
+        raise NoPath('단독 경로의 7축 위치·속도·가속도 형식 오류')
+    ns = np.array([p.time_from_start.sec*10**9+p.time_from_start.nanosec for p in pts])
+    if ns[0] != 0 or np.any(np.diff(ns) <= 0) or any(p.time_from_start.nanosec >= 10**9 for p in pts):
+        raise NoPath('단독 경로 시작 시각 또는 시간 순서 오류')
+    q = np.array([p.positions for p in pts])
+    v = np.array([p.velocities for p in pts])
+    a = np.array([p.accelerations for p in pts]) if has_accel else None
+    if not (np.isfinite(q).all() and np.isfinite(v).all() and (a is None or np.isfinite(a).all())):
+        raise NoPath('단독 경로에 유효하지 않은 관절 값이 있습니다.')
+    dt = np.diff(ns)*1e-9
+    with np.errstate(over='raise', invalid='raise', divide='raise'):
+        try:
+            # Match the old speed profile first. One common time factor
+            # preserves all axis positions and the shape of the spline.
+            peak = max(np.abs(np.diff(q, axis=0)/dt[:, None]).max(), np.abs(v).max())
+            previous = max(SLOW_STRETCH, peak/SLOW_RATE)
+            rate, accel = _spline_peaks(dt, q, v, a)
+            scale = max(previous/LOCAL_SPEEDUP, rate/LOCAL_RATE, np.sqrt(accel/LOCAL_ACCEL))
+            for _ in range(3):
+                # Rounding to ROS nanoseconds changes the actual intervals.
+                # Check these final values, before modifying the trajectory.
+                times = np.rint(ns*scale)
+                if times[-1] >= 2**31*10**9:
+                    raise NoPath('단독 경로 시간 범위 초과')
+                times = times.astype(np.int64)
+                if np.any(np.diff(times) <= 0):
+                    raise NoPath('단독 경로의 시간 간격이 너무 짧습니다.')
+                velocity, acceleration = v/scale, None if a is None else a/scale**2
+                rate, accel = _spline_peaks(np.diff(times)*1e-9, q, velocity, acceleration)
+                if rate <= LOCAL_RATE and accel <= LOCAL_ACCEL:
+                    break
+                scale *= max(rate/LOCAL_RATE, np.sqrt(accel/LOCAL_ACCEL)) * 1.000001
+            else:
+                raise NoPath('단독 경로의 관절 속도·가속도 한계 확인 필요')
+        except FloatingPointError as exc:
+            raise NoPath('단독 경로의 관절 보간 계산 오류') from exc
+    for i, pt in enumerate(pts):
+        sec, nsec = divmod(int(times[i]), 10**9)
+        pt.time_from_start = Duration(sec=sec, nanosec=nsec)
+        pt.velocities = velocity[i].tolist()
+        if acceleration is not None:
+            pt.accelerations = acceleration[i].tolist()
+    print(f'단독 팔 궤적 · 기존 대비 {previous/scale:.2f}배 · 보간 상한 '
+          f'{rate:.3f} rad/s · {accel:.3f} rad/s²', flush=True)
+    return traj, int(times[-1])/1e9
 
 
 @dataclass
@@ -142,6 +232,8 @@ def display_path(start, opened, paths):
 
 
 class SideEntry(SlotMission):
+    retime = staticmethod(slow_approach)
+
     def __init__(self, cfg, key, preview_reason, *, hover_only=False):
         super().__init__(cfg, key)
         self.hover_only = hover_only
@@ -192,8 +284,24 @@ class SideEntry(SlotMission):
                         height=height, width=width, length=length)
         return label, replace(item, target=fixed)
 
-    def check_path(self, state, segment, goal, previous=None, *, above_z=None):
+    def check_segment_pose(self, previous, goal, actual):
+        """Require a straight approach at fixed orientation unless a task specifies another path."""
+        delta = goal[:3, 3] - previous[:3, 3]
+        rel = actual[:3, 3] - previous[:3, 3]
+        progress = np.clip(rel @ delta / (delta @ delta), 0., 1.)
+        if np.linalg.norm(rel-progress*delta) > .003 or angle_error(actual, goal) > .04:
+            raise NoPath('TCP deviates from straight segment')
+
+    def check_path(self, state, segment, goal, previous=None, *, above_z=None, jog_up=False):
         """Check open-jaw states between the time-parameterized arm waypoints."""
+        low = goal
+        if jog_up:
+            # Only the empty-hand +Z jog starts below its requested hover level.
+            if (not self.hover_only or previous is None or above_z is None
+                    or not previous[2, 3] < goal[2, 3]
+                    or not np.array_equal(previous[:2, 3], goal[:2, 3])):
+                raise NoPath('상승 정렬 경로의 시작점 또는 보호 높이를 확인하세요.')
+            low = previous
         line = segment[0].joint_trajectory
         if set(line.joint_names) != set(ARM_JOINTS):
             raise RuntimeError('Unexpected MoveIt controller group')
@@ -213,7 +321,8 @@ class SideEntry(SlotMission):
                     js.position[k] = float(value)
                 check = self.call(self.valid, GetStateValidity.Request(robot_state=test))
                 if not check.valid:
-                    raise NoPath('Collision on interpolated arm path')
+                    bodies = [(c.contact_body_1, c.contact_body_2) for c in check.contacts[:4]]
+                    raise NoPath(f'Collision on interpolated arm path · point {index} · {bodies}')
                 count += 1
                 if above_z is not None or self.hover_only or previous is not None or index == len(line.points)-1:
                     ans = self.call(self.fk, GetPositionFK.Request(header=Header(frame_id=BASE),
@@ -223,14 +332,10 @@ class SideEntry(SlotMission):
                     actual = matrix(ans.pose_stamped[0].pose)
                     if above_z is not None and actual[2, 3] <= above_z:
                         raise NoPath('준비 경로가 물체 높이 아래로 내려갑니다.')
-                    if self.hover_only and self.floor[:3, 2] @ (actual[:3, 3]-goal[:3, 3]) < -.002:
+                    if self.hover_only and self.floor[:3, 2] @ (actual[:3, 3]-low[:3, 3]) < -.002:
                         raise NoPath('TCP drops below the requested hover height')
                     if previous is not None:
-                        delta = goal[:3, 3] - previous[:3, 3]
-                        rel = actual[:3, 3] - previous[:3, 3]
-                        progress = np.clip(rel @ delta / (delta @ delta), 0., 1.)
-                        if np.linalg.norm(rel-progress*delta) > .003 or angle_error(actual, goal) > .04:
-                            raise NoPath('TCP deviates from straight segment')
+                        self.check_segment_pose(previous, goal, actual)
             last = q
         if np.linalg.norm(actual[:3, 3]-goal[:3, 3]) > .002 or angle_error(actual, goal) > .04:
             raise NoPath('TCP endpoint mismatch')
@@ -313,7 +418,7 @@ class SideEntry(SlotMission):
         if self.hover_only:
             gap, opened = self.measured_opening(start)
         else:
-            gap, opened = self.opening(item.target.width/1000, MAX_STROKE)
+            gap, opened = self.opening(item.target.width/1000, GripStop.OPEN_MM/1000)
         targets, paths, checks, width = self.route_side(opened, high, tip, item, gap)
         self.observe_slots(snap, require_tf=not reason)
         self.valid_start()
@@ -385,7 +490,7 @@ class SideEntry(SlotMission):
                 raise RuntimeError('상공 이동은 한 구간만 허용됩니다.')
             gap, opened = self.measured_opening(actual)
         else:
-            gap, opened = self.opening(plan.width/1000, MAX_STROKE)
+            gap, opened = self.opening(plan.width/1000, GripStop.OPEN_MM/1000)
         if gap*1000-plan.width < 8.:
             raise RuntimeError('물체와 연장 팁의 접근 공간이 부족합니다.')
         state = opened
@@ -594,7 +699,7 @@ def show_panel(node):
                   '새로 인식 → 상공 → 시야가 가리면 현장 확인 → 수직 하강' if single else
                   'Empty gripper and stationary empty tray only. Keep clear.' if station else
                   (f"Keep G2 opening   >   Stop {node.cfg['hover_above_top_mm']:g} mm above top"
-                   if node.hover_only else 'G2 open 72 mm   >   Hover   >   Lower vertically'))
+                   if node.hover_only else f'G2 open {GripStop.OPEN_MM:g} mm   >   Hover   >   Lower vertically'))
             self.coords = label('Reading D435 and MoveIt ...', 'coords')
             self.devices = label('Checking motor feedback and camera TF ...')
             self.observation = label('RGB-D ...')

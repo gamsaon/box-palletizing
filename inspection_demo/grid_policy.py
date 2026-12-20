@@ -12,6 +12,7 @@ from object_identity import MODELS, STABLE_FRAMES, TOLERANCE_MM, identify_object
 # gaps. The timeout concerns recognition only, never motion or gripper state.
 NO_MATCH_NS = 3_000_000_000
 STALE_NS = 1_000_000_000
+ID_OBSERVATION_NS = 1_000_000_000  # preview only, from first complete match
 
 
 def box_faces(dims):
@@ -141,30 +142,37 @@ class Track:
     missing_ns: int = 0
     previous_ns: int = -1
     confirmed_ns: int = 0
+    observed_ns: int = 0
 
-    def update(self, stamp, signature):
+    def update(self, stamp, signature, min_observation_ns=0):
         delta = stamp-self.previous_ns if self.previous_ns >= 0 else 0
         self.previous_ns = stamp
+        # Missing detections may interrupt a match. Only a new matching exposure
+        # can finish the observation. Pauses and stale frames do not advance it.
+        if self.signature and 0 < delta < STALE_NS:
+            self.observed_ns += delta
         if signature:
             if self.signature != signature:
-                self.hits = self.confirmed_ns = 0
+                self.observed_ns = self.hits = self.confirmed_ns = 0
                 self.signature = signature
             self.hits = min(self.hits+1, STABLE_FRAMES)
             self.missing_ns = 0
-            if self.hits == STABLE_FRAMES and not self.confirmed_ns:
+            if (self.hits == STABLE_FRAMES and not self.confirmed_ns
+                    and self.observed_ns >= min_observation_ns):
                 self.confirmed_ns = stamp
         elif 0 < delta < STALE_NS:
             self.missing_ns += delta
             if self.missing_ns >= NO_MATCH_NS and not self.confirmed_ns:
-                self.hits = 0
+                self.hits = self.observed_ns = 0
                 self.signature = ()
 
 
 class Batch:
     """Lock a complete measurement for display until an explicit release."""
 
-    def __init__(self, samples):
+    def __init__(self, samples, *, min_observation_ns=0):
         self.samples = samples
+        self.min_observation_ns = min_observation_ns
         self.tracks = {}
         self.locked = {}
         self.used = set()
@@ -233,9 +241,11 @@ class Batch:
                 # A new proposed vertical edge must earn its own three hits.
                 edge = tuple(obs.get("height_choices_mm", ())) or obs.get("nominal_height_mm")
                 signature = key, obs["pose"], edge
-            track.update(stamp, signature)
+            track.update(stamp, signature, self.min_observation_ns)
             row.update(track_id=track.number, hits=track.hits,
                        missing_s=round(track.missing_ns/1e9, 3))
+            if self.min_observation_ns:
+                row.update(observed_ns=track.observed_ns, required_ns=self.min_observation_ns)
             if track.confirmed_ns:
                 model, pose, _ = track.signature
                 preferred = self.samples[model][0]

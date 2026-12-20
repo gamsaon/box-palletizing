@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import select
 import signal
 import sys
@@ -43,7 +44,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from detect_b1 import transform_matrix
 from field_runtime import (ARM_JOINTS, BASE, FINGERS, FLOOR, G2, G2_SENT, JAWS, MAX_STROKE, OPTICAL, TRAY, calibration,
                            dimension, frame_pose, fresh, origin, values, vector, workspace_layout)
-from g2_effort import EffortWindow, check_effort, reference
+from g2_effort import EffortWindow, GripStop, check_effort, reference
 from grasp_model import CELL, CLOSED_GAP, JAW_DATUM, TCP_Z
 
 BOX, PLACED = 'field_b1', 'field_b1_on_tray'
@@ -185,7 +186,8 @@ def world_update(objects):
     scene.robot_state.is_diff = True
     scene.world.collision_objects = list(objects)
     colors = {'field_worktable': (.46, .52, .57, .14), 'field_bench': (.99, .56, .12, .23),
-              SUPPORT: (.05, .43, .38, 1.)}
+              SUPPORT: (.05, .43, .38, 1.), 'field_home_ceiling': (.98, .38, .12, .07),
+              'field_hover_supply_volume': (.03, .57, .76, .18)}
     for obj in objects:
         if obj.id.startswith('field_d435_'):
             colors[obj.id] = (.14, .48, .96, .85)
@@ -262,6 +264,9 @@ class FieldMission(Node):
             lambda m: setattr(self, 'arm_goals', m.status_list),
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.preview = self.create_publisher(DisplayTrajectory, '/display_planned_path', 1)
+        if os.environ.get('NERO_CONSOLE') == '1':
+            from preview_digest import Preview
+            self.preview = Preview(self.preview)
         self.command = self.create_publisher(JointState, '/airbot/gripper/command', 1)
         self.joints = self.gripper = None
         self.enabled = False
@@ -404,8 +409,11 @@ class FieldMission(Node):
         self.apply(acm=acm)
 
     def verify_model(self):
-        params = self.create_client(GetParameters, '/move_group/get_parameters')
-        result = self.call(params, GetParameters.Request(names=['robot_description', 'use_sim_time']))
+        # SideEntry already has this client. Do not accumulate DDS endpoints
+        # while checking the model before each proposed and approved path.
+        if not hasattr(self, 'params'):
+            self.params = self.create_client(GetParameters, '/move_group/get_parameters')
+        result = self.call(self.params, GetParameters.Request(names=['robot_description', 'use_sim_time']))
         description, sim = result.values
         root = ET.fromstring(description.string_value)
         tcp = root.find("joint[@name='tcp_joint']/origin")
@@ -448,14 +456,16 @@ class FieldMission(Node):
             raise RuntimeError('실측 시작 자세가 충돌 중입니다: '+str(contacts))
         return state
 
-    def plan_pose(self, target, straight, state=None, *, publish=True):
+    def plan_pose(self, target, straight, state=None, *, publish=True, path_constraints=None, via=()):
         if state is None:
             state = self.valid_start()
         goal = pose(target)
         header = Header(frame_id=BASE)
         if straight:
+            if path_constraints is not None:
+                raise ValueError('OMPL 경로 제약은 직선 서비스에 전달할 수 없습니다.')
             req = GetCartesianPath.Request(header=header, start_state=state, group_name='arm',
-                    link_name='tcp_link', waypoints=[goal], max_step=.004, jump_threshold=3.,
+                    link_name='tcp_link', waypoints=[pose(p) for p in via]+[goal], max_step=.004, jump_threshold=3.,
                     revolute_jump_threshold=.15, avoid_collisions=True)
             result = self.call(self.cartesian, req, 12.)
             if result.error_code.val != MoveItErrorCodes.SUCCESS or result.fraction < .999999:
@@ -468,6 +478,8 @@ class FieldMission(Node):
                 p.velocities = [v*SPEED for v in p.velocities]
                 p.accelerations = [a*SPEED*SPEED for a in p.accelerations]
         else:
+            if via:
+                raise ValueError('경유점은 직선 구간 서비스에만 전달할 수 있습니다.')
             position = PositionConstraint(header=header, link_name='tcp_link', weight=1.,
                 constraint_region=BoundingVolume(primitives=[SolidPrimitive(type=SolidPrimitive.SPHERE,
                 dimensions=[.0015])], primitive_poses=[goal]))
@@ -478,6 +490,8 @@ class FieldMission(Node):
             m = req.motion_plan_request
             m.start_state, m.group_name, m.pipeline_id = state, 'arm', 'ompl'
             m.goal_constraints = [Constraints(position_constraints=[position], orientation_constraints=[orient])]
+            if path_constraints is not None:
+                m.path_constraints = path_constraints
             m.allowed_planning_time, m.num_planning_attempts = 5., 4
             m.max_velocity_scaling_factor = m.max_acceleration_scaling_factor = SPEED
             result = self.call(self.plan, req, 15.).motion_plan_response
@@ -527,7 +541,7 @@ class FieldMission(Node):
                 print(f'{name} 취소 응답 {code}', flush=True)
         print('실물 정지 상태를 현장에서 확인하세요.', flush=True)
 
-    def move(self, label, target, *, straight=False, execute=True, planned=None):
+    def move(self, label, target, *, straight=False, execute=True, planned=None, before_send=None):
         self.monitor()
         traj, duration = planned if planned is not None else self.plan_pose(target, straight)
         print(f'{label} · MoveIt 계획 {duration:.1f} s', flush=True)
@@ -539,12 +553,16 @@ class FieldMission(Node):
         if self.running_goals():
             raise RuntimeError('진행 중인 팔 궤적이 있습니다.')
         self.monitor()
+        if before_send is not None:
+            # This check must still run after waiting for the action server.
+            before_send()
         goal_id = UUID(uuid=list(uuid4().bytes))
         started_ns = self.get_clock().now().nanoseconds
         goal = None
         try:
             goal = self.wait(self.execute.send_goal_async(ExecuteTrajectory.Goal(trajectory=traj),
-                                                         goal_uuid=goal_id), 4.)
+                                                         goal_uuid=goal_id), 4., self.monitor)
+            self.monitor()
             if not goal.accepted:
                 raise RuntimeError('MoveIt 실행 거절')
             deadline = time.monotonic()+duration*2+8
@@ -572,9 +590,7 @@ class FieldMission(Node):
             count, ranges = reference(self.cfg, event)
             window = EffortWindow(count)
         zero = dimension(self.cfg, 'jaw_zero_gap_mm')
-        if not zero <= target <= zero + MAX_STROKE:
-            raise ValueError('목표 폭이 G2 모델 스트로크 밖입니다.')
-        stroke = min(target-zero, MAX_STROKE)
+        stroke = GripStop.stroke_for_gap(target, zero)
         initial = self.current_gap()
         if contact is not None and not target < contact < initial:
             raise RuntimeError('물체 폭과 열린 팁 간격을 먼저 확인하세요.')
@@ -630,8 +646,9 @@ class FieldMission(Node):
         release = dimension(self.cfg, 'release_gap_mm')
         width = size[1]
         zero = dimension(self.cfg, 'jaw_zero_gap_mm')
-        if not zero <= width-close < width < width+margin <= zero+MAX_STROKE:
+        if not width-close < width < width+margin:
             raise ValueError('B1과 실측 팁의 개도 범위를 확인하세요.')
+        GripStop.stroke_for_gap(width-close, zero)
         self.jaws(width+margin, clear_width=width)
         observed = self.observe()
         new_top = observed[0]

@@ -1,9 +1,14 @@
 # Example only. Supply your measurements and calibration before use.
 # 실측 후 입력. XYZ는 NERO base_link 기준 mm, RPY는 고정축 X·Y·Z 순서의 도(°).
 # 아래 null은 실측 대기다. calibration.json에 나온 XYZ·쿼터니언을 옮겨 적을 필요가 없다.
-# 2026-12-12 · 사용자가 12월 11일 보정 후 D435와 NERO의 상대 위치 유지 확인.
+# 개인 현장용 설정은 별도로 측정한다. 이 예제의 크기와 위치는 동작 승인이 아니다.
 calibration_file: null
 camera_serial: null
+d435i_offset_mm: null  # 검증한 base_link XYZ 보정량
+home_deg: null         # 장비별 일곱 관절
+pick_bottom_z_mm: 235
+pick_fallback_z_mm: 165
+station_alignment_z_measured: false
 # MoveIt arm 그룹의 camera_ready 준비 자세. joint1~joint7 순서, 단위는 도.
 # D435의 왼쪽으로 팔꿈치와 G2를 빼는 자세. 기존 home과 G2 개도는 변경하지 않는다.
 camera_ready_deg: [60, -45, 0, 75, 0, 0, 0]
@@ -26,7 +31,9 @@ hover_above_top_mm: 100  # 윗면부터 TCP까지
 tip_above_support_mm: 10 # 파지 시 팁 끝과 공급 바닥 사이
 release_gap_mm: 3        # 손을 열기 직전 상자 바닥과 투입 받침 사이
 open_margin_mm: 18       # 측정한 짧은 변에 더할 여유
-close_inset_mm: 3        # 짧은 변에서 뺄 명령 여유. 파지 여부는 부하로만 판별
+close_inset_mm: 3  # 기존 개별 시험
+camera_close_inset_mm: 5
+camera_hex_close_inset_mm: 15
 # g2-sample --count N으로 같은 조건에서 매 동작의 부호 있는 median을 기록한다.
 # N과 아래 실측 목록은 사용자 확인 후 입력. 빈 값·겹치는 범위는 동작 전 차단한다.
 # 놓기에서 잔류 파지 표본이 없으면 held는 null 유지. empty 밖은 판정 불가.
@@ -39,3 +46,18 @@ g2_effort:
     empty: null  # 정상 놓기
     held: null   # 선택 항목. 걸림을 유도하지 않는다.
 extra_obstacles: []      # 예: [{name: mast, xyz_mm: [X,Y,Z], size_mm: [폭,깊이,높이], rpy_deg: [0,0,0]}] (중심 기준)
+
+# 자동 이송용 확인값은 제공하지 않는다.
+field_batch:
+  frame: base_link
+  camera_mount: null
+  camera_obstacle: null
+  support_obstacle: null
+  label_tcp_xyz_mm: null
+  label_tcp_rpy_deg: null
+  cylinder_diameter_mm: null
+  cylinder_height_mm: null
+  bottom_mm: null
+  tf_verified: null
+  g2_hold_verified: null
+  workspace_verified: null

@@ -24,8 +24,8 @@ from std_srvs.srv import SetBool
 from field_pick import (PLACED, SPEED, SUPPORT, NoPath, angle_error, matrix, offset, remove, workspace_objects)
 from field_runtime import (ARM_JOINTS, BASE, CELL, CONFIG, FINGERS, OPTICAL, camera_ready_joints, dimension,
                            frame_pose, fresh, values, workspace_layout)
-from g2_effort import reference
-from side_entry import Review, SideEntry, display_path, model_for_target, show_panel, slow_approach
+from g2_effort import GripStop, reference
+from side_entry import Review, SideEntry, display_path, model_for_target, show_panel
 from object_identity import MODELS
 from slot_pick import MAX_AGE_NS, SLOTS, Snapshot, endpoint
 
@@ -89,6 +89,28 @@ class OneCycle(SideEntry):
         if (self.running_goals() or len(arm) != 1 or
                 dict((v.key, v.value) for v in arm[0].values).get('motion_status') != '0'):
             raise RuntimeError('정지한 NERO의 자체 도착 신호 대기')
+
+    def plan_arm_joints(self, start, q, label):
+        """Plan a named arm pose without changing either measured finger joint."""
+        end = deepcopy(start)
+        for joint, angle in q.items():
+            end.joint_state.position[end.joint_state.name.index(joint)] = angle
+        fk = self.call(self.fk, GetPositionFK.Request(header=Header(frame_id=BASE),
+                       fk_link_names=['tcp_link'], robot_state=end))
+        if fk.error_code.val != MoveItErrorCodes.SUCCESS or not fk.pose_stamped:
+            raise NoPath(label+' TCP 계산 실패')
+        goal = matrix(fk.pose_stamped[0].pose)
+        request = GetMotionPlan.Request()
+        m = request.motion_plan_request
+        m.start_state, m.group_name, m.pipeline_id = start, 'arm', 'ompl'
+        m.goal_constraints = [Constraints(joint_constraints=[
+            JointConstraint(joint_name=j, position=v, weight=1.) for j, v in q.items()])]
+        m.allowed_planning_time, m.num_planning_attempts = 5., 4
+        m.max_velocity_scaling_factor = m.max_acceleration_scaling_factor = SPEED
+        result = self.call(self.plan, request, 15.).motion_plan_response
+        if result.error_code.val != MoveItErrorCodes.SUCCESS:
+            raise NoPath(f'{label} 경로 계산 실패 · {result.error_code.val}')
+        return goal, result.trajectory
 
     def preflight(self, execute):
         # Report all independent causes together. A failed check never arms
@@ -162,8 +184,19 @@ class OneCycle(SideEntry):
     def opening(self, width, margin):
         return super().opening(width, dimension(self.cfg, 'open_margin_mm'))
 
+    def grasp_widths(self, plan):
+        """Check both G2 goals before sending the first approach command."""
+        width = plan.width/1000
+        closed = width-dimension(self.cfg, 'close_inset_mm')
+        if not closed < width < plan.gap:
+            raise ValueError('실측 팁으로 이 물체를 잡을 수 없습니다.')
+        zero = dimension(self.cfg, 'jaw_zero_gap_mm')
+        GripStop.stroke_for_gap(closed, zero)
+        GripStop.stroke_for_gap(plan.gap, zero)
+        return width, closed
+
     def checked_segment(self, state, goal, previous=None):
-        path = slow_approach(self.plan_pose(goal, previous is not None, state=state, publish=False))
+        path = self.retime(self.plan_pose(goal, previous is not None, state=state, publish=False))
         self.check_path(state, path, goal, previous)
         return path
 
@@ -279,10 +312,7 @@ class OneCycle(SideEntry):
         try:
             self.guarding = True
             plan = self.make_plan()
-            width = plan.width/1000.
-            closed = width-dimension(self.cfg, 'close_inset_mm')
-            if not dimension(self.cfg, 'jaw_zero_gap_mm') <= closed < width < plan.gap:
-                raise ValueError('실측 팁으로 이 물체를 잡을 수 없습니다.')
+            width, closed = self.grasp_widths(plan)
             if len(plan.paths) != 2:
                 raise RuntimeError('상공과 수직 하강 두 경로가 필요합니다.')
             # Check station reachability with open jaws before the first
@@ -512,25 +542,8 @@ class ObjectApproach(OneCycle):
         q = camera_ready_joints(self.cfg, ET.fromstring(desc.values[0].string_value))
         start = self.valid_start()
         gap, _ = self.measured_opening(start)
-        end = deepcopy(start)
-        for joint, angle in q.items():
-            end.joint_state.position[end.joint_state.name.index(joint)] = angle
-        fk = self.call(self.fk, GetPositionFK.Request(header=Header(frame_id=BASE),
-                       fk_link_names=['tcp_link'], robot_state=end))
-        if fk.error_code.val != MoveItErrorCodes.SUCCESS or not fk.pose_stamped:
-            raise NoPath('준비 자세 TCP 계산 실패')
-        goal = matrix(fk.pose_stamped[0].pose)
-        request = GetMotionPlan.Request()
-        m = request.motion_plan_request
-        m.start_state, m.group_name, m.pipeline_id = start, 'arm', 'ompl'
-        m.goal_constraints = [Constraints(joint_constraints=[
-            JointConstraint(joint_name=j, position=v, weight=1.) for j, v in q.items()])]
-        m.allowed_planning_time, m.num_planning_attempts = 5., 4
-        m.max_velocity_scaling_factor = m.max_acceleration_scaling_factor = SPEED
-        result = self.call(self.plan, request, 15.).motion_plan_response
-        if result.error_code.val != MoveItErrorCodes.SUCCESS:
-            raise NoPath(f'준비 자세 경로 계산 실패 · {result.error_code.val}')
-        leg = slow_approach((result.trajectory, 0.))
+        goal, trajectory = self.plan_arm_joints(start, q, '준비 자세')
+        leg = self.retime((trajectory, 0.))
         checks = self.check_path(start, leg, goal, above_z=above)
         plan = Review(None, start, gap, (goal,), (leg,), display_path(start, start, (leg,)),
                       checks, reason, 'camera_ready', 0., 0., camera_ready=True)
@@ -722,10 +735,11 @@ class ObjectApproach(OneCycle):
             if plan.camera_ready:
                 self.execute_ready(plan)
                 return
+            if self.hold_above:
+                width, closed = self.grasp_widths(plan)
             super().execute_review(plan)
             if self.hold_above:
-                width = plan.width/1000
-                self.carry(plan, width, width-dimension(self.cfg, 'close_inset_mm'), hold_above=True)
+                self.carry(plan, width, closed, hold_above=True)
         finally:
             self.tracking = self.lower_view = None
             self.guarding = self.gripper_required = False

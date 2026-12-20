@@ -1,5 +1,25 @@
 # 상자 적재 · NERO, 회전 검사대, Panda
 
+## 카메라 인식부터 NERO·G2 집기까지
+
+D435i의 컬러와 깊이로 ②·④에 놓인 물체를 확인합니다. 13개 규격에서 모양·색·자세를 고르고 윤곽과 높이를 대조합니다. 파지점과 그리퍼가 닫힐 방향을 정한 뒤 MoveIt으로 접근, 하강, 파지, 수직 인양을 계획합니다.
+
+**[실행 방법과 소스 안내](examples/pick_demo/README.md)** · [인식](rgbd_training/grasp_preview.py) · [파지점 계산](inspection_demo/pick_geometry.py) · [실물 집기](inspection_demo/camera_pick.py)
+
+![합성 장면에서 추정한 물체 중심과 집기 방향](examples/pick_demo/preview.png)
+
+위 그림은 합성 RGB-D를 이 프로젝트의 학습 모델로 처리한 결과입니다. 빨간 십자는 중심, 화살표는 집게가 닫히는 방향입니다. 두 번째 줄의 흰 상자는 방향이 불확실해 집기 좌표를 보류했습니다.
+
+Python 3.12 환경에서 [실행 안내](examples/pick_demo/README.md)에 따라 의존성을 설치한 뒤 아래 명령으로 확인할 수 있습니다. 기본 예제에는 카메라, ROS, 로봇이 필요 없습니다.
+
+```bash
+python3 examples/pick_demo/run.py --test
+```
+
+공개 예제는 두 칸의 인식부터 파지점·개도·인양 높이 계산까지 재현합니다. 실물 집기 소스는 현장 보정, 외부 드라이버, MoveIt과 작업자의 단계별 확인을 사용합니다. 이 예제는 아래 세 PC 통신 실습과 독립적으로 동작합니다.
+
+## 세 PC 통신 실습
+
 세 PC가 같은 물체 ID로 공급·검사·반출 결과를 주고받습니다. **각자 아래 표에서 자기 PC의 안내를 여세요.**
 
 | 담당 | 예시 유선 주소 | 설정·실행 안내 | 전달하는 데이터 |
@@ -56,7 +76,8 @@ IMAGE=cobot-humble:local bash pc_link/test_lan.sh
 | 위치 | 내용 |
 |---|---|
 | [pc_link](pc_link/) | ROS 2 IP 송수신, 네 칸 확정값 변환, 수신 SQLite, 재현 시험 |
-| [inspection_demo](inspection_demo/) | YOLO와 깊이 영상, 위·옆면 구분, 파지 후보, NERO·G2 실험 코드와 설정 양식 |
+| [rgbd_training](rgbd_training/) | D435i 촬영, 합성, 13종 RGB-D 학습과 추론, 파지점 검토 화면 |
+| [inspection_demo](inspection_demo/) | 파지 후보, MoveIt 경로, G2 고정 개도, NERO 실물 코드와 설정 양식 |
 | [ps_ws](ps_ws/) | 공정 메시지·서비스·액션 및 모의 공정, NERO–D435 보정 패키지 |
 | [workcell](workcell/) | 작업 셀·물체·검사대 모델, 버퍼 배치와 팔레트 순서 계산, 라벨 판정 |
 | [gazebo_demo](gazebo_demo/) | 분류된 물체를 무작위로 공급하는 Panda·MoveIt 2 적재 시험과 과거 모의 결과 |
@@ -70,4 +91,4 @@ IMAGE=cobot-humble:local bash pc_link/test_lan.sh
 
 현장 스크립트와 시뮬레이션은 원래 설치된 워크스페이스, 외부 메시·SDK, Docker 이미지와 모델에 의존합니다. 배포본의 `/home/operator` 경로와 `SET_*` 문자는 예시입니다. 현장 설정 양식 [field_setup.example.yaml](inspection_demo/field_setup.example.yaml)에는 빈 칸과 설계 예시가 있습니다. 각 장비의 좌표·보정·장치 매핑을 별도로 확인해야 합니다.
 
-원본 영상, 장치 일련번호, 현장 보정 파일과 수신 DB, 학습 가중치, 외부 SDK, 채팅 기록 및 별도 VLA 실험은 제외했습니다. 저장소에 있는 재생 데이터는 네 물체의 측정값을 추린 예제입니다. 별도 라이선스가 있는 자료는 원래 조건을 따릅니다.
+원본 영상, 장치 일련번호, 현장 보정 파일과 수신 DB, 외부 모델·SDK, 채팅 기록 및 별도 VLA 실험은 제외했습니다. 통신 실습은 네 물체의 측정값을 추린 예제입니다. 집기 예제에는 프로젝트에서 학습한 네 모델 파일과 합성 기준면이 포함됩니다. 별도 라이선스가 있는 자료는 원래 조건을 따릅니다.

@@ -30,3 +30,19 @@
 *.pfx
 credentials*.json
 **/.ros/
+
+# The operator's camera calibration, inputs, trial outputs and training caches.
+/inspection_demo/supply_d435i.yaml
+/inspection_demo/*calibration*.json
+/rgbd_training/captures/
+/rgbd_training/session.json
+/rgbd_training/source/
+/rgbd_training/runs/
+/rgbd_training/paper_*/
+/rgbd_training/labels_*/
+# Only the procedural reference and four sanitized, project-trained demo models.
+!/examples/pick_demo/paper.npz
+!/examples/pick_demo/models/black.pt
+!/examples/pick_demo/models/white.pt
+!/examples/pick_demo/models/joint.pt
+!/examples/pick_demo/models/box_catalog.pt

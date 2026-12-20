@@ -7,9 +7,10 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from grid_policy import Batch, box_faces, confirmation_order, footprint, sample_id
-from supply_grid import (CENTRES, RESET_BUTTONS, Display, Layout, SAMPLES, clear_depth,
-                         mask_locked, open_detections, review)
+from grid_grasp import side_preview
+from grid_policy import Batch, ID_OBSERVATION_NS, box_faces, confirmation_order, footprint, sample_id
+from supply_grid import (CENTRES, CORNERS, ZONES, RESET_BUTTONS, Display, Layout, SAMPLES, TemporalDepth,
+                         carry_display, clear_depth, face_summary, mask_locked, open_detections, review)
 
 
 def occupied(key=None, zone=1, region=(10, 10, 60, 60), pose="upright_cuboid"):
@@ -25,6 +26,97 @@ class PolicyTests(unittest.TestCase):
         row = occupied(key, **kw)
         self.batch.assign([row], ms*1_000_000)
         return row
+
+    def test_timed_id_needs_current_match_and_elapsed_observation(self):
+        self.batch = Batch(SAMPLES, min_observation_ns=ID_OBSERVATION_NS)
+        for t in (0, 100, 230, 400, 1099):
+            row = self.observe(t, "B1" if t else None)
+            self.assertEqual(row["status"], "pending")
+        self.assertEqual(row["observed_ns"], 999_000_000)
+        self.assertEqual(self.observe(1100)["status"], "pending")
+        confirmed = self.observe(1200, "B1")
+        self.assertEqual(confirmed["status"], "matched")
+        self.assertEqual(self.observe(1300, "B3"), confirmed)
+        self.batch.reset(1)
+        self.assertEqual(self.observe(1400, "B1")["observed_ns"], 0)
+
+    def test_timed_id_does_not_use_pauses_or_other_candidates(self):
+        self.batch = Batch(SAMPLES, min_observation_ns=ID_OBSERVATION_NS)
+        self.observe(100, "B1")
+        self.observe(600, "B1")
+        self.batch.pause()
+        self.assertEqual(self.observe(2000, "B1")["observed_ns"], 500_000_000)
+        self.assertEqual(self.observe(3000, "B1")["status"], "pending")
+        self.assertEqual(self.observe(3200, "B3")["observed_ns"], 0)
+        self.assertEqual(self.observe(3900, "B3")["status"], "pending")
+        self.assertEqual(self.observe(4200, "B3")["confirmed_model"], "B3")
+
+    def test_temporal_depth_preserves_holes_edges_and_reset(self):
+        smoother = TemporalDepth()
+        geom = SimpleNamespace(scale=np.ones((1, 4), np.float32), offset=0.)
+        def push(mm, stamp):
+            z = np.array([mm], np.float32)*.001
+            return np.rint(smoother.apply(z, geom, stamp)*1000).astype(int)[0].tolist()
+        first = [840, 840, 840, 0]
+        second = [845, 820, 0, 773]
+        self.assertEqual(push(first, 1), first)
+        self.assertEqual(push(second, 2), [842, 820, 0, 773])
+        self.assertEqual(push([847, 820, 845, 773], 3), [844, 820, 842, 773])
+        self.assertEqual(push(first, 1_500_000_000), first)
+        smoother.reset()
+        self.assertEqual(push(second, 1_530_000_000), second)
+
+    def test_face_evidence_is_distinct_from_projected_pair(self):
+        row = occupied("B1")
+        row.update(locked=True, grasp_preview={"visible": None, "pair_px": [[1, 2], [3, 4]]})
+        self.assertIn("미확인", face_summary(row))
+        row["items"][0]["face_support_px"] = {"top": 520, "side": 0}
+        self.assertIn("옆면 0", face_summary(row))
+
+    def test_single_flank_needs_yolo_and_keeps_tcp_unavailable(self):
+        try:
+            from grid_depth import facet_profile
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"rclpy", "onnxruntime", "cv_bridge", "robot1"}:
+                raise
+            self.skipTest("Needs the camera Python environment")
+        layout = SimpleNamespace(cam=np.zeros(3), rot=np.eye(3), z=800.)
+        outline = dict(height_m=.052, length_m=.069, center_camera_m=np.array([.1, .2, .8]),
+                       closing_axis_camera=np.array([1., 0., 0.]))
+        prism = dict(valid=False, top_depth_height_m=.0505, flank_depth_drop_m=[-.005, .025],
+                     top_mask=np.ones((3, 5)), side_mask=np.ones((2, 3)))
+        self.assertIsNone(facet_profile(prism, layout, SAMPLES, "H"))
+        prism["outline_candidate"] = outline
+        self.assertIsNone(facet_profile(prism, layout, SAMPLES, "B"))
+        item = facet_profile(prism, layout, SAMPLES, "H")
+        self.assertEqual((item["model"], item["supported_flanks"]), ("H1", 1))
+        self.assertNotIn("height_mm", item)
+        batch = Batch(SAMPLES, min_observation_ns=ID_OBSERVATION_NS)
+        for t in (100, 500, 1100):
+            row = dict(occupied(), items=[item.copy()])
+            self.assertEqual(batch.assign([row], t*1_000_000), [])
+        self.assertEqual(row["status"], "estimated")
+        preview = side_preview(item, {}, layout, np.eye(3))
+        self.assertEqual(preview["status"], "estimate")
+        self.assertNotIn("tip_midpoint_mm", preview)
+        self.assertNotIn("hover_mm", preview)
+        valid = dict(prism, **outline, valid=True, flank_depth_drop_m=[.022, .025])
+        self.assertEqual(facet_profile(valid, layout, SAMPLES, "B")["supported_flanks"], 2)
+        for bad in (dict(length_m=.080), dict(top_depth_height_m=.045), dict(height_m=np.nan)):
+            self.assertIsNone(facet_profile(dict(valid, **bad), layout, SAMPLES, "H"))
+
+    def test_frozen_display_keeps_retired_preferred_id(self):
+        for t in (1, 2, 3):
+            rows = [occupied("B1", n) for n in ZONES]
+            self.batch.assign(rows, t)
+        snapshot = dict(stamp_ns=4, depth_stamp_ns=None, zones=rows, retired_ids=["OBJ_004"])
+        self.batch = Batch(SAMPLES)
+        with patch("supply_grid.side_preview", return_value={}):
+            carry_display(snapshot, SimpleNamespace(cfg={}), self.batch, np.eye(3))
+        self.batch.reset(4)
+        for t in (5, 6, 7):
+            row = self.observe(t, "H1", zone=4, pose="lying_hexagonal_prism")
+        self.assertEqual(row["object_id"], "OBJ_006")
 
     def test_three_separated_hits_freeze_entire_record(self):
         self.observe(100, "B1")
@@ -151,38 +243,41 @@ class PolicyTests(unittest.TestCase):
             display.mouse(cv2.EVENT_LBUTTONUP, c-1, d-1, 0, None)
         display.mouse(cv2.EVENT_LBUTTONDOWN, 1300, 70, 0, None)
         display.mouse(cv2.EVENT_LBUTTONUP, 1300, 165, 0, None)
-        self.assertEqual(display.resets, [0, 1, 2, 3, 4])
+        self.assertEqual(display.resets, [0, 2, 4])
 
     def test_partial_lock_masks_input_keeps_live_view_and_other_depth(self):
-        layout = SimpleNamespace(project=lambda xy, k: xy+[90, 555], clearance=np.ones(4))
+        layout = SimpleNamespace(project=lambda xy, k: xy+[90, 555], clearance=np.ones(2), paper=None,
+                                 bounds={n: xy+CORNERS for n, xy in zip(ZONES, CENTRES)})
         image = np.full((360, 360, 3), [150, 170, 20], np.uint8)
         z = np.ones(image.shape[:2], np.float32)
         k = np.eye(3)
         for t in (1, 2, 3):
-            first = occupied("B1", region=(227, 247, 273, 280))
-            first["items"][0]["box"] = [220, 245, 270, 285]
+            first = occupied("B1", zone=2, region=(227, 97, 273, 130))
+            first["items"][0]["box"] = [220, 95, 270, 135]
             self.batch.assign([first], t)
         color, depth = mask_locked(layout, self.batch.locked, image, z, k)
-        self.assertEqual(depth[265, 250], 0)
-        self.assertEqual(depth[265, 272], 0)
-        self.assertEqual(depth[265, 210], 1)  # mat beside the locked box
-        self.assertTrue(np.all(color[265, 210] == 114))
-        self.assertEqual(depth[115, 250], 1)
-        cover = ("B", .94, [195, 210, 305, 320], None)
-        target = ("C", .94, [220, 85, 280, 145], None)
-        found = open_detections([cover, target], layout, self.batch.locked, k)
+        self.assertEqual(depth[115, 250], 0)
+        self.assertEqual(depth[115, 272], 0)
+        self.assertEqual(depth[115, 210], 1)  # mat beside the locked box
+        self.assertTrue(np.all(color[115, 210] == 114))
+        self.assertEqual(depth[90, 90], 1)
+        cover = ("B", .94, [195, 60, 305, 170], None)
+        target = ("C", .94, [60, 60, 120, 120], None)
+        removed = ("B", .94, [220, 240, 280, 290], None)
+        found = open_detections([cover, target, removed], layout, self.batch.locked, k)
         self.assertEqual(found, [target])
-        self.assertTrue(np.all(color[265, 250] == 114))
-        self.assertEqual(z[265, 250], 1)
-        self.assertFalse(np.all(image[265, 250] == 114))
+        self.assertTrue(np.all(color[115, 250] == 114))
+        self.assertEqual(z[115, 250], 1)
+        self.assertFalse(np.all(image[115, 250] == 114))
         tracks = [SimpleNamespace(box=np.r_[pt-10, pt+10]) for pt in layout.project(CENTRES, k)]
         h = SimpleNamespace(tracks=tracks.copy(), parts=tracks.copy())
-        clear_depth(h, layout, k, 1)
-        self.assertEqual([len(h.parts), len(h.tracks)], [3, 3])
+        clear_depth(h, layout, k, 2)
+        self.assertEqual([len(h.parts), len(h.tracks)], [1, 1])
         report = dict(stamp_ns=4, depth_stamp_ns=4, objects=[])
         with patch("supply_grid.footprint", return_value=("empty", None)) as measure:
             result = review(layout, self.batch, image, k, report, z)
-            self.assertEqual(measure.call_count, 3)
+            self.assertEqual(measure.call_count, 1)
+            self.assertEqual([r["zone"] for r in result["zones"]], [2, 4])
             self.assertEqual(result["zones"][0], first)
         clear_depth(h, layout, k)
         self.assertFalse(h.parts or h.tracks)

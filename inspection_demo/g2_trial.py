@@ -15,7 +15,7 @@ from sensor_msgs.msg import JointState
 import yaml
 
 from field_runtime import CONFIG, G2, G2_SENT, HERE, MAX_STROKE, dimension
-from g2_effort import EffortWindow
+from g2_effort import EffortWindow, GripStop
 from g2_startup import base, scalar
 from object_identity import MODELS
 
@@ -29,9 +29,9 @@ RESULTS = Path('/trial-results/g2_trials.jsonl')
 def gaps(cfg):
     zero = dimension(cfg, 'jaw_zero_gap_mm')
     width = DIAMETER / 1000
-    targets = {'close': width - dimension(cfg, 'close_inset_mm') - zero,
-               'open': width + dimension(cfg, 'open_margin_mm') - zero}
-    if not 0 <= targets['close'] < width-zero < targets['open'] <= MAX_STROKE:
+    targets = {'close': GripStop.stroke_for_gap(width - dimension(cfg, 'close_inset_mm'), zero),
+               'open': GripStop.stroke_for_gap(width + dimension(cfg, 'open_margin_mm'), zero)}
+    if not targets['close'] < width-zero < targets['open']:
         raise ValueError('실제 팁과 원기둥 치수, 개도 설정을 확인하세요.')
     return zero, targets
 

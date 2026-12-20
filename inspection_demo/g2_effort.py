@@ -1,7 +1,120 @@
-"""One G2 effort decision per close/release. No state estimator during transport."""
+"""G2 trial decisions and the separate calibrated transfer checks."""
 
 import math
 from statistics import median
+
+GRIP_TRIAL = '/airbot/gripper/grip_trial'
+GRIP_STATE = '/airbot/gripper/grip_trial_state'
+
+
+class GripStop:
+    """Passive trial scoring in mm and signed SDK effort. Only the driver actuates."""
+    OPEN_MM = 71.0
+    FIXED_INSET_MM = 5.0  # Total reduction of the tip gap, not per finger.
+    HEX_INSET_MM = 15.0  # Across opposing ridges, both upright and lying.
+    CAMERA_GAPS = (f'육각기둥 외폭 − {HEX_INSET_MM:g} mm · '
+                   f'원기둥·상자 외폭 − {FIXED_INSET_MM:g} mm')
+    MIN_EXCLUSIVE_MM = 3.0
+    MANUAL_MIN_MM = MIN_EXCLUSIVE_MM + 0.1  # One tick on the manual panel.
+    PRECLOSE_LIMIT = 17.0  # Preserve the existing guard against starting under load.
+    THRESHOLD = 18.0  # A single fresh signed reading strictly above this value.
+    HOLD_TARGET = 18.0
+    HOLD_MIN = 15.0  # Minimum retained load after initial contact.
+    LOW_SECONDS = 3  # Display only. LoadHold times fresh CAN samples.
+    TRIM_MIN, HOLD_MAX = HOLD_TARGET - 1.0, HOLD_TARGET + 1.0
+    EMPTY_STROKE_LIMIT = 20.0  # Independent empty-hand startup check.
+    TRIM_MM = .5
+
+    @classmethod
+    def contact(cls, effort):
+        return effort is not None and math.isfinite(effort) and effort > cls.THRESHOLD
+
+    @classmethod
+    def valid_hold_report(cls, state, effort):
+        """A driver can hold below the target band once its closing trim is exhausted."""
+        if effort is None or not math.isfinite(effort):
+            return False
+        if state == 'hold_pending':
+            return 0 < effort < cls.HOLD_MIN
+        if effort < cls.HOLD_MIN:
+            return False
+        if state == 'holding':
+            return effort <= cls.HOLD_MAX
+        return state == 'adjusting' and (effort < cls.TRIM_MIN or effort > cls.HOLD_MAX)
+
+    @classmethod
+    def valid_target(cls, stroke_m):
+        """Check new G2 goals only. Feedback and startup holds use physical travel."""
+        return (stroke_m is not None
+                and cls.MIN_EXCLUSIVE_MM / 1000 < stroke_m <= cls.OPEN_MM / 1000)
+
+    @classmethod
+    def stroke_for_gap(cls, gap_m, zero_m):
+        """Convert a requested tip gap to a G2 command in meters."""
+        maximum = cls.OPEN_MM / 1000
+        # Check the original gap too. Subtracting the tip offset can move an
+        # endpoint by one float step. Preserve an exact full-open request.
+        upper = zero_m + maximum
+        stroke = maximum if gap_m == upper else gap_m - zero_m
+        if not (zero_m + cls.MIN_EXCLUSIVE_MM / 1000 < gap_m <= upper and cls.valid_target(stroke)):
+            raise ValueError(f'G2 목표 개도는 {cls.MIN_EXCLUSIVE_MM:g} mm 초과 {cls.OPEN_MM:g} mm 이하여야 합니다.')
+        return stroke
+
+    @classmethod
+    def inset_mm(cls, family):
+        if family == 'H':
+            return cls.HEX_INSET_MM
+        if family in ('B', 'C'):
+            return cls.FIXED_INSET_MM
+        raise ValueError('카메라 파지 대상의 도형을 확인하세요.')
+
+    @classmethod
+    def fixed_stroke(cls, width_mm, cfg, *, family):
+        """The camera pick commands a position, never a force or measured contact width."""
+        inset = cls.inset_mm(family)
+        if family == 'H' and cfg.get('camera_hex_close_inset_mm') != inset:
+            raise ValueError(f'육각기둥 camera_hex_close_inset_mm 총 {inset:g} mm를 확인하세요.')
+        zero = cfg.get('jaw_zero_gap_mm')
+        if (cfg.get('camera_close_inset_mm') != cls.FIXED_INSET_MM
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           and math.isfinite(v) and v > 0 for v in (width_mm, zero))
+                or width_mm >= zero + cls.OPEN_MM):
+            raise ValueError(f'G2 파지 외폭, 팁 기준 간격과 camera_close_inset_mm 총 {cls.FIXED_INSET_MM:g} mm를 확인하세요.')
+        return cls.stroke_for_gap((width_mm - inset) / 1000, zero / 1000)
+
+    @classmethod
+    def fixed_report(cls, msg):
+        """Validate the driver's setpoint echo. A measured gap can be wider."""
+        return (len(msg.position) == 1 and cls.valid_target(msg.position[0])
+                and msg.position[0] < cls.OPEN_MM / 1000
+                and len(msg.effort) == 1 and math.isfinite(msg.effort[0]))
+
+    def __init__(self):
+        self.hit = self.peak = None
+        self.last_ns = 0
+        self.invalid = False
+
+    def observe(self, t, gap_mm, effort, *, closing, valid=True):
+        if self.invalid or t <= self.last_ns:
+            return
+        self.last_ns = t
+        if not valid or not math.isfinite(gap_mm) or not math.isfinite(effort):
+            self.invalid = True
+            return
+        if not closing:
+            return
+        self.peak = effort if self.peak is None else max(self.peak, effort)
+        if self.hit is None and self.contact(effort):
+            self.hit = dict(t=t, gap_mm=gap_mm, effort=effort)
+
+    def result(self, complete, faults):
+        if self.invalid or faults or (complete and self.peak is None):
+            decision = 'invalid'
+        elif self.hit:
+            decision = 'grip'
+        else:
+            decision = 'miss' if complete else 'pending'
+        return dict(threshold=self.THRESHOLD, hit=self.hit, peak=self.peak, decision=decision)
 
 
 def reference(cfg, event):

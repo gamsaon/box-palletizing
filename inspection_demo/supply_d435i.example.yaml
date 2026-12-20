@@ -1,0 +1,25 @@
+# Template only. This file is incomplete and cannot start a camera.
+# Match D435i intrinsics, the printed sheets and the trained model reference.
+camera_name: d435i
+camera_serial: SET_D435I_SERIAL
+reference_name: supply_paper_SET_D435I_SERIAL.npz
+preview_only: true
+base_frame: base_link
+optical_frame: d435i_color_optical_frame
+# Separate camera tree used by the preview. No physical TF is distributed.
+base_to_optical:
+  translation: null
+  quaternion_xyzw: null
+camera_link_in_optical:
+  translation_m: null
+  quaternion_xyzw: null
+imu_calibrated: false
+empty_plane_tilt_deg: null
+# Four image pixel coordinates per zone in clockwise order.
+paper_zones_px:
+  2: null
+  4: null
+printed_floor:
+  reference_stamp_ns: null
+  normal: null
+  distance_mm: null

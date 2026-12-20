@@ -17,6 +17,7 @@ import numpy as np
 import rclpy
 import yaml
 from action_msgs.msg import GoalStatus, GoalStatusArray
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TransformStamped
 from launch import LaunchDescription, LaunchService
 from launch.actions import ExecuteProcess, RegisterEventHandler, Shutdown
@@ -45,6 +46,43 @@ ARM = '/feedback/joint_states'
 G2 = '/airbot/gripper/joint_states'
 G2_SENT = '/airbot/gripper/command_sent'
 MAX_STROKE = .072
+# The installed NERO URDF stores ±90° at this precision. Keep the model limits.
+J7_UPPER = 1.5707963
+# Operator-approved ±90° classification only at confirmed rest. The URDF,
+# commanded angles, raw encoders and trajectory tolerances are unchanged.
+J7_HOME_BAND = (math.radians(89.), math.radians(91.))
+# Only normalize the planning copy at verified rest. Trajectory monitoring
+# continues to use the smaller allowance and unmodified encoder readings.
+REST_MARGIN = math.radians(1.)
+FEEDBACK_MARGIN = math.radians(.5)
+
+
+def inside_feedback_limit(angle, lo, hi):
+    return lo - FEEDBACK_MARGIN <= angle <= hi + FEEDBACK_MARGIN
+
+
+def normalize_arm_feedback(arm, *, stationary=False, bounds=None):
+    """Use a bounded model copy at verified rest. Leave larger errors visible."""
+    q = np.array(arm, dtype=float, copy=True)
+    if not stationary:
+        return q
+    if J7_HOME_BAND[0] <= abs(q[6]) <= J7_HOME_BAND[1]:
+        q[6] = math.copysign(J7_UPPER, q[6])
+    if bounds is not None:
+        for i, (lo, hi) in enumerate(bounds):
+            if not lo <= q[i] <= hi and lo - REST_MARGIN <= q[i] <= hi + REST_MARGIN:
+                q[i] = min(hi, max(lo, q[i]))
+    return q
+
+
+def resting_arm(node, report):
+    """Use the same fresh device stop indication and error bits as the panel."""
+    from power_on import stopped_for_endpoint
+    if not fresh(node, report, .25) or len(report.status) != 1:
+        return False
+    s = report.status[0]
+    fields = {v.key: v.value for v in s.values}
+    return stopped_for_endpoint(fields, healthy=s.level == DiagnosticStatus.OK)
 
 
 def vector(value, count, key):
@@ -211,10 +249,10 @@ def perception(cfg):
         rclpy.try_shutdown()
 
 
-def measured_positions(node, arm_msg, g2_msg):
+def measured_positions(node, arm_msg, g2_msg, *, stationary=False, bounds=None):
     if not (fresh(node, arm_msg) and fresh(node, g2_msg)):
         raise ValueError("NERO 또는 G2의 최신 실측 피드백 대기")
-    arm = values(arm_msg, ARM_JOINTS)
+    arm = normalize_arm_feedback(values(arm_msg, ARM_JOINTS), stationary=stationary, bounds=bounds)
     width = values(g2_msg, ("g2_joint",))[0]
     if not 0 <= width <= MAX_STROKE:
         raise ValueError("G2 피드백이 집기 모델의 0~72 mm 스트로크 밖입니다.")
@@ -224,10 +262,13 @@ def measured_positions(node, arm_msg, g2_msg):
 class Feedback(Node):
     """Publish only measured arm/jaw positions. Forward setpoints only during an arm goal."""
 
-    def __init__(self):
+    def __init__(self, bounds):
         super().__init__('nero_field_feedback')
-        self.arm = self.g2 = None
-        self.active = False
+        self.bounds = bounds
+        self.arm = self.g2 = self.report = None
+        self.active = self.busy = False
+        self.create_subscription(DiagnosticArray, '/feedback/arm_status',
+                                 lambda m: setattr(self, 'report', m), qos_profile_sensor_data)
         self.create_subscription(JointState, ARM, self.arm_state, qos_profile_sensor_data)
         self.create_subscription(JointState, G2, self.g2_state, qos_profile_sensor_data)
         self.pub = self.create_publisher(JointState, '/joint_states', 10)
@@ -245,9 +286,13 @@ class Feedback(Node):
 
     def status(self, msg):
         self.active = any(s.status == GoalStatus.STATUS_EXECUTING for s in msg.status_list)
+        self.busy = any(s.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING,
+                                     GoalStatus.STATUS_CANCELING) for s in msg.status_list)
 
     def positions(self):
-        return measured_positions(self, self.arm, self.g2)
+        return measured_positions(self, self.arm, self.g2, bounds=self.bounds,
+                                  stationary=(not self.busy and fresh(self, self.arm, .25)
+                                              and resting_arm(self, self.report)))
 
     def publish(self):
         try:
@@ -277,25 +322,42 @@ def launch_all(processes, stop_on):
     return launch.run()
 
 
-def camera_ready_joints(cfg, robot):
+def named_joints(cfg, robot, pose):
     """Return the arm-only named state in radians, checked against this NERO URDF."""
-    degrees = vector(cfg['camera_ready_deg'], len(ARM_JOINTS), 'camera_ready_deg')
+    key = pose + '_deg'
+    degrees = vector(cfg.get(key), len(ARM_JOINTS), key)
+    if pose == 'home' and not degrees.any():
+        raise ValueError('상부 판 주의 · 전 관절 0°는 NERO 홈으로 사용할 수 없습니다.')
     target = dict(zip(ARM_JOINTS, np.deg2rad(degrees).tolist()))
+    if pose == 'home' and degrees[6] == 90.:
+        target['joint7'] = J7_UPPER
     for name, angle in target.items():
         limit = robot.find(f"joint[@name='{name}']/limit")
         if limit is None or not float(limit.get('lower')) <= angle <= float(limit.get('upper')):
-            raise ValueError(f'camera_ready · {name} 관절 범위를 확인하세요.')
+            raise ValueError(f'{pose} · {name} 관절 범위를 확인하세요.')
     return target
 
 
-def field_semantics(robot, cfg):
-    """Extend the project SRDF without changing the vendor's home or collision rules."""
+def camera_ready_joints(cfg, robot):
+    return named_joints(cfg, robot, 'camera_ready')
+
+
+def field_semantics(robot, cfg, *, pickup_tips=True):
+    """Replace only the field arm's named home, never its measured initial state."""
     srdf = ET.fromstring(grasp_semantics(robot))
-    if srdf.find("group_state[@group='arm'][@name='camera_ready']") is not None:
-        raise ValueError('중복된 MoveIt 준비 자세 이름 camera_ready')
-    ready = ET.SubElement(srdf, 'group_state', name='camera_ready', group='arm')
-    for name, angle in camera_ready_joints(cfg, robot).items():
-        ET.SubElement(ready, 'joint', name=name, value=str(angle))
+    homes = srdf.findall("group_state[@group='arm'][@name='home']")
+    if len(homes) != 1:
+        raise ValueError('MoveIt arm/home 정의를 확인하세요.')
+    home = homes[0]
+    home[:] = []
+    for name, angle in named_joints(cfg, robot, 'home').items():
+        ET.SubElement(home, 'joint', name=name, value=str(angle))
+    if pickup_tips:
+        if srdf.find("group_state[@group='arm'][@name='camera_ready']") is not None:
+            raise ValueError('중복된 MoveIt 준비 자세 이름 camera_ready')
+        ready = ET.SubElement(srdf, 'group_state', name='camera_ready', group='arm')
+        for name, angle in camera_ready_joints(cfg, robot).items():
+            ET.SubElement(ready, 'joint', name=name, value=str(angle))
     return ET.tostring(srdf, encoding='unicode')
 
 
@@ -306,7 +368,7 @@ def model(cfg, stage, *, pickup_tips=True):
         robot = build_model(jaw_travel=MAX_STROKE/2, pickup_tips=False)
     add_workspace_visuals(robot, cfg)
     local_meshes(robot, stage)
-    return robot, field_semantics(robot, cfg) if pickup_tips else grasp_semantics(robot)
+    return robot, field_semantics(robot, cfg, pickup_tips=pickup_tips)
 
 
 def slot_tip_config(cfg):
@@ -316,17 +378,23 @@ def slot_tip_config(cfg):
 
 
 def start_moveit(cfg, gui, *, pickup_tips=True, plan_only=False):
+    from power_on import limits
     with tempfile.TemporaryDirectory(prefix='nero-field-') as scratch:
         stage = Path(scratch)
         robot, semantic = model(cfg, stage, pickup_tips=pickup_tips)
         rclpy.init(args=[])
-        feedback = Feedback()
+        feedback = Feedback(limits(robot, ARM_JOINTS))
         try:
             deadline = time.monotonic() + 12
             while True:
                 rclpy.spin_once(feedback, timeout_sec=.08)
                 try:
                     arm, stroke = feedback.positions()
+                    # Do not seed a controller with an out-of-model reading
+                    # before diagnostics confirm a stationary, healthy arm.
+                    for name, angle, (lo, hi) in zip(ARM_JOINTS, arm, feedback.bounds):
+                        if not lo <= angle <= hi:
+                            raise ValueError(f'{name} {math.degrees(angle):.4f}° · 정지 진단과 관절 범위 확인 필요')
                     print('NERO 실측 시작각(rad)', np.round(arm, 4),
                           'G2 스트로크(mm)', round(stroke*1000, 1), flush=True)
                     break
@@ -430,24 +498,24 @@ def nero_driver_command(interface):
 
 def g2_nodes(options):
     interface = options.sdk_can or options.g2_can
-    if hasattr(options, 'arm_can'):
-        binary = HERE/'build'/'gripper_node'
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            raise RuntimeError(f'통합용 G2 드라이버가 없습니다. {HERE}/run_field.sh build-g2')
-        driver = ExecuteProcess(cmd=[str(binary), '--ros-args', '-p', f'can_interface:={interface}'],
-                                output='screen')
-        panel = ExecuteProcess(cmd=[sys.executable, '-u', str(HERE/'g2_startup.py')], output='screen')
-    else:
-        driver = LaunchNode(package='airbot_gripper_control', executable='gripper_node',
-                            parameters=[{'can_interface': interface}], output='screen')
-        panel = LaunchNode(package='airbot_gripper_control', executable='gripper_panel.py', output='screen')
+    binary = HERE/'build'/'gripper_node'
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f'G2 드라이버가 없습니다. {HERE}/run_field.sh build-g2')
+    driver = ExecuteProcess(cmd=[str(binary), '--ros-args', '-p', f'can_interface:={interface}'],
+                            output='screen')
+    panel_cmd = [sys.executable, '-u', str(HERE/'g2_startup.py')]
+    if not hasattr(options, 'arm_can'):
+        panel_cmd.append('--standalone')
+    elif getattr(options, 'headless', False):
+        panel_cmd.append('--headless')
+    panel = ExecuteProcess(cmd=panel_cmd, output='screen')
     if not options.sdk_can:
         return [driver, panel]
 
     bridge = ExecuteProcess(cmd=[sys.executable, '-u', str(HERE / 'g2_can_bridge.py'),
                                  options.g2_can, options.sdk_can, '--motor-id', str(options.motor_id),
                                  '--feedback-id', str(options.feedback_id)], output='screen')
-    # The stock driver sends initialization packets immediately upon startup.
+    # The driver sends initialization packets immediately upon startup.
     # Launch it only after the adapter has verified the configured physical addresses.
     buffer = bytearray()
     started = False
@@ -529,10 +597,11 @@ def main():
         command(sys.executable, '-u', str(HERE / 'test_field.py'))
     if mode == '_feedback':
         from field_pick import initialize_workspace
+        from power_on import installed_arm_limits
         if rest:
             cfg = yaml.safe_load(Path(rest[0]).read_text())
         rclpy.init(args=[])
-        node = Feedback()
+        node = Feedback(installed_arm_limits())
         try:
             initialize_workspace(node, cfg)
             rclpy.spin(node)
@@ -584,6 +653,9 @@ def main():
         gripper = argparse.ArgumentParser(prog=f'run_field.sh {mode}')
         if mode != 'g2':
             gripper.add_argument('arm_can')
+        if mode == 'nero-g2':
+            gripper.add_argument('--headless', action='store_true',
+                                 help='통합 제어창용 · 모터 제어판과 RViz 창 생략')
         if mode == 'nero-g2-moveit':
             gripper.add_argument('--pickup-tips', action='store_true', help='65 mm 연장 팁 모델')
         gripper.add_argument('g2_can', help='G2 전용 CAN')
@@ -623,6 +695,10 @@ def main():
             print(f'NERO {options.arm_can} · G2 {options.g2_can} · {model_mode} 실측 피드백으로 MoveIt 시작',
                   flush=True)
             processes = [arm_driver, *nodes, moveit]
+            return launch_all(processes, processes)
+        if options.headless:
+            processes = [arm_driver, *nodes]
+            print(f'NERO {options.arm_can} · G2 {options.g2_can} · 통합 제어창용 드라이버', flush=True)
             return launch_all(processes, processes)
         from g2_view import launch_view
         print(f'NERO {options.arm_can} · G2 {options.g2_can} · 두 장비 피드백과 결합 RViz 시작', flush=True)

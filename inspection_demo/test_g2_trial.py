@@ -1,5 +1,6 @@
 """Mock ROS and CAN only. The launcher runs with --network none."""
 import json
+import math
 import tempfile
 import time
 from pathlib import Path
@@ -11,7 +12,25 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 from std_srvs.srv import SetBool
 
-from g2_trial import TrialPanel, ArmMonitor, ARM_IDS, G2, G2_SENT
+from g2_effort import GripStop
+from g2_trial import TrialPanel, ArmMonitor, ARM_IDS, G2, G2_SENT, gaps
+
+
+class TargetChecks(unittest.TestCase):
+    def test_tip_gap_limits(self):
+        for zero in (0., .02644):
+            upper = zero + .071
+            self.assertEqual(GripStop.stroke_for_gap(upper, zero), .071)
+            self.assertGreater(GripStop.stroke_for_gap(zero + .0031, zero), .003)
+            for gap in (zero, zero + .003, math.nextafter(upper, math.inf), zero + .072):
+                with self.subTest(zero=zero, gap=gap), self.assertRaises(ValueError):
+                    GripStop.stroke_for_gap(gap, zero)
+
+    def test_invalid_trial_configuration(self):
+        cfg = dict(jaw_zero_gap_mm=26.44, close_inset_mm=3., open_margin_mm=18.)
+        for change in (dict(close_inset_mm=34.), dict(open_margin_mm=35.)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                gaps({**cfg, **change})
 
 
 class Frames:
