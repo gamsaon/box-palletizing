@@ -81,7 +81,7 @@ def prepare(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--test', action='store_true', help='Also run pickup geometry and mock G2 tests')
+    parser.add_argument('--test', action='store_true', help='Check geometry, mock G2, observations and pair state transitions')
     parser.add_argument('--gui-test', action='store_true', help='Run the optional offscreen PyQt5 tests')
     parser.add_argument('--preview', type=Path, help='Save a new PNG of synthetic grasp overlays (PyQt5)')
     args = parser.parse_args()
@@ -102,10 +102,12 @@ def main():
         if args.test:
             print('Offline geometry and simulated gripper tests', flush=True)
             run('inspection_demo', '-m', 'unittest', '-b', 'test_pick_geometry', 'test_pick_gripper')
-            run('rgbd_training', '-m', 'unittest', '-b', 'test_grasp_preview.Geometry')
+            run('rgbd_training', '-m', 'unittest', '-b', 'test_grasp_preview',
+                'test_field_sequence', 'test_pair_cycle', 'test_nero_auto', 'test_hover_camera.Observations')
         if args.gui_test:
             print('Offscreen operator window with a fake controller', flush=True)
-            run('rgbd_training', '-m', 'unittest', '-b', 'test_pick_window')
+            run('rgbd_training', '-m', 'unittest', '-b', 'test_pick_window', 'test_teach_keys',
+                'test_load_chart', 'test_hover_camera.AlignmentWindow')
 
 
 if __name__ == '__main__':

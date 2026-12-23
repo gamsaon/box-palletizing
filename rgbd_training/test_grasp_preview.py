@@ -1,5 +1,7 @@
 """Camera-only grasp regression tests. No camera, robot, ROS or datasets written."""
 from dataclasses import replace
+import json
+import sys
 import unittest
 
 import numpy as np
@@ -161,3 +163,152 @@ class Geometry(unittest.TestCase):
         for times in ([1]*15, list(range(20, 5, -1)), list(range(1, 15)) + [10**9], [3, 4]):
             with self.assertRaises(ValueError):
                 gp.check_time(times)
+
+
+class Synthetic(unittest.TestCase):
+    """Exercise live and frozen result handling with procedural RGB-D inputs."""
+
+    @classmethod
+    def setUpClass(cls):
+        from synthetic import render
+        cls.net = gp.Estimator('cpu')
+        cls.video = render([(2, 'box2', 17, 'upright', False),
+                            (4, 'cyl3', 0, 'upright', True)], seed=0)
+        cls.pred = cls.net.estimate(cls.video)
+        cls.blank = render([], seed=1)
+
+    def test_pair_equals_separate(self):
+        for z in gp.ZONES:
+            together = self.pred[z]
+            alone = self.net.estimate(self.video, (z,))[z]
+            self.assertEqual(together['key'], alone['key'])
+            self.assertEqual(together['posture'], alone['posture'])
+            np.testing.assert_allclose(together['base_center_mm'], alone['base_center_mm'])
+            self.assertEqual(together['votes'], 15)
+            review.invariants(together, self.net.transform)
+            json.dumps(alone, allow_nan=False)
+        self.assertNotEqual(self.pred[2]['color'], self.pred[4]['color'])
+
+    def test_blank(self):
+        for r in self.net.estimate(self.blank).values():
+            self.assertEqual(r['status'], 'empty')
+            review.invariants(r, self.net.transform)
+
+    def test_uncertain_axis_has_no_pose(self):
+        from synthetic import render
+        video = render([(2, 'box2', 17, 'upright', True)], seed=3)
+        r = self.net.estimate(video)[2]
+        self.assertTrue(r['axis_ambiguous'])
+        self.assertIn('center_px', r)
+        for key in ('tcp_mm', 'hover_mm', 'closing_deg', 'orientation_xyzw', 'sides_px'):
+            self.assertNotIn(key, r)
+
+    def burst(self, slot):
+        pending = [job for v in self.video if (job := slot.observe(v))]
+        self.assertEqual(len(pending), 1)
+        token, video = pending[0]
+        self.assertEqual(len(video), gp.BURST)
+        return token
+
+    def test_stale_results(self):
+        sheet = gp.LiveSheet(2)
+        token = self.burst(sheet)
+        sheet.reset()
+        self.assertFalse(sheet.accept(token, self.pred[2], 'P1'))
+        self.assertIsNone(sheet.item)
+
+    def test_lock_and_removal(self):
+        tracks = {z: gp.LiveSheet(z) for z in gp.ZONES}
+        for z, track in tracks.items():
+            self.assertTrue(track.accept(self.burst(track), self.pred[z], f'P{z}'))
+        ts, b, d = self.video[-1]
+        _, empty, _ = self.blank[0]
+        moved = b.copy()
+        gp.region(moved, 2)[:] = gp.region(empty, 2)
+        for track in tracks.values():
+            self.assertIsNone(track.observe((ts+1, moved, d)))
+        self.assertIsNone(tracks[2].item)
+        self.assertEqual(tracks[2].identity, 'P2')
+        self.assertEqual(tracks[4].item['preview_id'], 'P4')
+        self.assertIsNone(tracks[2].observe((ts+2, b, d)))
+        self.assertIsNone(tracks[2].item)
+        tracks[2].reset()
+        self.assertIsNone(tracks[2].identity)
+        self.assertEqual(tracks[4].identity, 'P4')
+
+    def test_display_keeps_original_until_collection(self):
+        track = gp.DisplaySheet(2)
+        token = self.burst(track)
+        item = json.loads(json.dumps(self.pred[2]))
+        self.assertTrue(track.accept(token, item, 'P001'))
+        original = json.dumps(track.item, sort_keys=True)
+        item['base_center_mm'][0] += 50
+        item['notes'].append('changed')
+        ts, b, d = self.video[-1]
+        self.assertFalse(np.shares_memory(track.image, b))
+        self.assertFalse(track.image.flags.writeable)
+        for n in range(3*gp.BURST):
+            _, empty_color, empty_z = self.blank[n % gp.BURST]
+            self.assertIsNone(track.observe((ts+1+n*70_000_000, empty_color, empty_z)))
+        track.invalidate('영상 끊김')
+        for exposure in [(ts+5*gp.STALE_NS, b, np.zeros_like(d)),
+                         (ts+6*gp.STALE_NS, np.zeros_like(b), d)]:
+            self.assertIsNone(track.observe(exposure))
+        self.assertFalse(track.accept(token, self.pred[4], 'other'))
+        self.assertEqual(json.dumps(track.item, sort_keys=True), original)
+        np.testing.assert_array_equal(track.image, b)
+        self.assertEqual(track.identity, 'P001')
+        self.assertEqual(track.state, '확정')
+        self.assertFalse(track.item['motion_allowed'])
+
+    def test_display_release_is_per_slot_and_single_use(self):
+        tracks = {z: gp.DisplaySheet(z) for z in gp.ZONES}
+        for z, t in tracks.items():
+            self.assertTrue(t.accept(self.burst(t), self.pred[z], f'P{z}'))
+        t = tracks[2]
+        ts = t.item['stamp_ns']
+        for args in ((4, 'P2', ts), (2, 'P4', ts), (2, 'P2', ts-1)):
+            self.assertFalse(t.collected(*args))
+        self.assertTrue(t.collected(2, 'P2', ts))
+        self.assertIsNone(t.item)
+        self.assertIsNone(t.image)
+        self.assertIsNone(t.identity)
+        self.assertFalse(t.collected(2, 'P2', ts))
+        video = [(t0+3*gp.STALE_NS, b, d) for t0, b, d in self.video]
+        for frame in video:
+            pending = t.observe(frame)
+        self.assertTrue(t.accept(pending[0], dict(self.pred[2], stamp_ns=video[-1][0]), 'P3'))
+        self.assertFalse(t.collected(2, 'P2', ts))
+        self.assertEqual(t.identity, 'P3')
+        self.assertEqual(tracks[4].identity, 'P4')
+        self.assertIsNotNone(tracks[4].image)
+
+    def test_display_cancelled_inference_cannot_relock(self):
+        track = gp.DisplaySheet(2)
+        token = self.burst(track)
+        track.reset()
+        self.assertFalse(track.accept(token, self.pred[2], 'P1'))
+        self.assertIsNone(track.item)
+        self.assertIsNone(track.image)
+
+    def test_stale_stream_and_depth_loss(self):
+        ts, b, d = self.video[-1]
+        for exposure in ((ts+gp.STALE_NS, b, d), (ts+1, b, np.zeros_like(d))):
+            track = gp.LiveSheet(4)
+            self.assertTrue(track.accept(self.burst(track), self.pred[4], 'P1'))
+            track.observe(exposure)
+            self.assertIsNone(track.item)
+            self.assertEqual(track.identity, 'P1')
+
+    def test_unchanged_input(self):
+        track = gp.LiveSheet(2)
+        for _ in range(20):
+            self.assertIsNone(track.observe(self.video[0]))
+        self.assertEqual(len(track.video), 1)
+
+    def test_no_robot_client(self):
+        self.assertFalse({'rclpy', 'moveit_msgs', 'can', 'serial', 'field_pick'} & set(sys.modules))
+
+
+if __name__ == '__main__':
+    unittest.main()

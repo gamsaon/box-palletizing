@@ -2,12 +2,13 @@
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 from auto_station import Receiver
 from auto_supply import objects
 from nero_feed import Feed
-from inspection_result import source_object
+from inspection_result import result, source_object
 from parcel_store import encode, open_store, sha
 
 NERO, INSPECTION, TRIAL = '192.0.2.11', '192.0.2.12', 'Test01'
@@ -63,6 +64,20 @@ class Inbox(unittest.TestCase):
             self.assertEqual(row, obj)
             self.assertEqual(source['revision'], data['revision'])
         self.assertRaises(ValueError, source_object, self.path, INSPECTION, data['batch'], 'NERO_02_4')
+
+    def test_two_zone_label_and_plate_require_confirmation(self):
+        self.receiver.request()
+        data = packet(1)
+        self.assertEqual(self.receiver.receive(encode(data))['status'], 'stored')
+        args = SimpleNamespace(db=self.path, local_ip=INSPECTION, batch=data['batch'],
+                               id='NERO_01_4', plate=1, source_ip=NERO, source_revision=data['revision'])
+        approved = dict(id=args.id, plate=1, label='H', status='confirmed')
+        for change in (dict(id='NERO_01_2'), dict(plate=3), dict(status='review'), dict(label='UNKNOWN')):
+            self.assertRaises(ValueError, result, args, dict(approved, **change))
+        row = result(args, approved)
+        self.assertEqual((row['id'], row['location'], row['label']), ('NERO_01_4', 'PLATE_1', 'HEAVY'))
+        self.assertEqual(row['size_source'], 'catalogue')
+        self.assertIsNone(row['pose'])
 
     def test_invalid_no_advance(self):
         self.assertEqual(self.receiver.receive(encode(packet(1)))['status'], 'invalid')

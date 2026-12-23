@@ -13,8 +13,8 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=False,
-    maintainer="ksn",
-    maintainer_email="ksn@example.invalid",
+    maintainer="Palletizing team",
+    maintainer_email="palletizing@example.invalid",
     description="Fixed supply camera eye-to-hand calibration for NERO and G2.",
     license="UNLICENSED",
     entry_points={

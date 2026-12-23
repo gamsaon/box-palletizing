@@ -1,12 +1,54 @@
-# 세 PC 통신 · NERO, 검사, Panda
+# 물체 인계와 세 PC 통신
 
-처음 연결할 때는 담당 PC의 안내서 한 장만 열면 됩니다. **[parcel_link.zip](https://github.com/gamsaon/box-palletizing/raw/refs/heads/main/docs/통신/parcel_link.zip)** 안에는 `pc_link`와 `docs/통신`이 있습니다. 기존 시험에 사용한 ZIP은 세 PC에서 모두 새 버전으로 맞춥니다.
+저장소 또는 [parcel_link.zip](https://github.com/gamsaon/box-palletizing/raw/refs/heads/main/docs/통신/parcel_link.zip)을 푼 폴더에서 `pc_link`가 보이는 위치를 기준으로 실행합니다.
+
+| 목적 | 입력과 처리 | 실행 조건 |
+|---|---|---|
+| ②·④ 두 칸 인계 | 가상 RGB-D 관측 2개를 저장하고 물체별 요청과 응답을 대조 | Python 3 표준 라이브러리, 임시 DB |
+| ①~④ 네 칸 실습 | `supply_four.json`의 물체 4개와 검사 결과를 재생 | 단위 시험은 Python 3만 필요. PC 간 송수신은 ROS 2 Humble 필요 |
+
+## 장비 없이 두 칸 인계 확인하기
+
+```bash
+python3 -B pc_link/test_auto_supply.py
+python3 -B pc_link/test_auto_station.py
+python3 -B pc_link/test_pair_link.py
+```
+
+각 명령 끝에 `OK`가 표시됩니다. 세 시험은 ROS 2, 네트워크, 카메라, 로봇을 사용하지 않습니다.
+
+1. `auto_supply.py`는 같은 시점에 확정한 ②·④ 관측을 이 순서로 묶습니다. `nero_feed.py`와 `auto_station.py`는 11묶음 22개를 가정해 저장, 응답 유실과 재전송을 모의 시험합니다. `stored`는 DB 저장 완료만 뜻합니다.
+2. 모의 투입 순서는 **④ → ②**입니다. 첫 묶음 `Demo_01`에서 `NERO_01_4`는 첫 투입 받침 `PLATE_1`, `NERO_01_2`는 다음 받침 `PLATE_3`과 대응합니다. 투입 받침은 1 → 3 → 2 순으로 반복합니다. 공급 칸 번호와 받침 번호는 별개입니다.
+3. `inspection_result.py`는 시험 묶음과 물체 ID로 원본을 찾습니다. 판정이 미확정이거나 요청한 ID·받침과 결과가 다르면 전달을 보류합니다. 추정 치수에는 규격표를 출처로 표시하고 Panda의 실제 파지 자세는 비워 둡니다.
+
+### 물체별 요청과 응답
+
+[pair_link.py](pair_link.py)는 ROS 2 `std_msgs/msg/String`에 담던 JSON을 메모리에서 검사합니다. 원래 토픽은 `/palletizing/nero/pair/` 아래 `request`, `reply`, `status`입니다. 공개 모듈은 토픽을 열지 않습니다.
+
+- 요청은 `session`, `token`, `event`, `batch`, `zone`, `object_id`를 사용합니다. 회전대 연동 모의시험에서는 `trial`, `index_seq`, `plate`를 함께 지정합니다. 응답은 요청의 필드를 그대로 복사하고 `sender`와 `evidence`를 더합니다.
+- [test_pair_link.py](test_pair_link.py)는 물체마다 투입 준비(`INPUT_READY`), 파지 확인(`GRIP_VERIFIED`), 안착 확인(`PLACEMENT_VERIFIED`), 다음 받침 확인(`TRAY_CLEAR`)을 차례로 가정합니다. 회전대 모드의 마지막 응답에는 다음 회차와 받침도 필요합니다.
+- `Pending`은 요청 한 건을 관리하고 같은 토큰의 응답을 한 번만 받습니다. 호출자가 단계 순서와 대기 종료를 결정합니다. `sender`는 역할 이름이며, 메시지 검증만으로 발신자 신원이나 실제 장비 상태를 확인할 수 없습니다.
+
+## 네 칸 실습
+
+먼저 다음 두 명령으로 저장 및 보고 처리를 확인합니다. 두 시험 모두 ROS 2 없이 실행할 수 있습니다.
+
+```bash
+python3 -B pc_link/test_parcel_link.py
+python3 -B pc_link/test_station.py
+```
+
+아래 `station.py`와 `parcel_link.py`의 공급 예제는 모두 **네 칸**을 사용합니다. 두 칸 데이터는 전용 모의시험에서만 `pair=True`로 검증합니다. 두 형식을 섞으면 수신 검사를 통과하지 못합니다.
+
+### 세 PC 연결 · NERO, 검사, Panda
+
+세 PC에 같은 배포본을 풀고 담당 PC의 안내서를 엽니다.
 
 | PC | 예시 유선 IPv4 | 실행 안내 | 주고받는 내용 |
 |---|---|---|---|
-| NERO | 192.168.10.11 | [nero_pc.md](https://github.com/gamsaon/box-palletizing/blob/main/docs/통신/nero_pc.md) | 공급 네 칸 송신, 검사·반출 결과 수신 |
-| 검사 | 192.168.10.12 | [inspection_pc.md](https://github.com/gamsaon/box-palletizing/blob/main/docs/통신/inspection_pc.md) | NERO 물체 수신, Panda에 치수와 라벨 전달, 검사대 완료 보고 |
-| Panda | 192.168.10.13 | [panda_pc.md](https://github.com/gamsaon/box-palletizing/blob/main/docs/통신/panda_pc.md) | 분류 결과 수신, 양쪽에 반출·적재 결과 송신 |
+| NERO | 192.168.10.11 | [nero_pc.md](../docs/통신/nero_pc.md) | 공급 네 칸 송신, 검사·반출 결과 수신 |
+| 검사 | 192.168.10.12 | [inspection_pc.md](../docs/통신/inspection_pc.md) | NERO 물체 수신, Panda에 치수와 라벨 전달, 검사대 완료 보고 |
+| Panda | 192.168.10.13 | [panda_pc.md](../docs/통신/panda_pc.md) | 분류 결과 수신, 양쪽에 반출·적재 결과 송신 |
 
 **처음 시험하는 순서**는 세 PC의 `check`와 `listen` → NERO의 `replay` → 검사의 `forward` → Panda의 `show`입니다. NERO에서 회전과 적재를 확인하려면 검사·Panda가 `report`를 보내고 NERO에서 `history`를 조회합니다. 세 PC 모두 같은 배치명을 사용합니다. Ubuntu 22.04·ROS 2 Humble 통신은 Python으로 직접 실행합니다. 검사 PC에서 USB를 사용할 때만 별도 [turntable_bridge.zip](https://github.com/gamsaon/box-palletizing/raw/refs/heads/main/docs/통신/turntable_bridge.zip)을 빌드합니다.
 
@@ -204,9 +246,9 @@ python3 -B pc_link/parcel_link.py send --local-ip 192.168.10.12 --peer-ip 192.16
   --batch demo-001 --file pc_link/inspection_reply.json
 ```
 
-## 7. 검증 범위
+## 7. 기존 네 칸 실습의 검증 범위
 
-2026-12-16 노트북에서 Ubuntu 22.04.5 LTS와 ROS 2 Humble의 세 환경을 분리해 확인했습니다. 팀원용 ZIP은 Python으로 직접 실행합니다.
+2026-12-16 노트북에서 Ubuntu 22.04.5 LTS와 ROS 2 Humble의 세 환경을 분리해 확인했습니다. 아래는 당시 버전의 기록입니다. 두 칸 오프라인 시험에는 ROS 2 송수신과 실물 동작이 포함되지 않습니다.
 
 | 시험 | 결과 |
 |---|---|

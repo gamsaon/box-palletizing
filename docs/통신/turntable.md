@@ -6,7 +6,7 @@
 |---|---|
 | `src/parcel_interfaces/scripts/inspection_flow.py` | 입력 신호에 따른 상태 변경, 안착·검사·반출 확인, 회전 요청 허용 조건 |
 | `src/parcel_interfaces/scripts/turntable_serial` | pySerial 송수신, 요청 번호, 센서 대조, ROS 2 서비스와 토픽 |
-| `src/parcel_interfaces/scripts/bench_tracker.py` · `object_data.py` | 팀이 보낸 판별 점유·물체 ID·치수·자세 검증 코드 원본 |
+| `src/parcel_interfaces/scripts/bench_tracker.py` · `object_data.py` | 판별 점유·물체 ID·치수·자세 검증과 별도 반출 조건 |
 
 ## 1. 검사 PC에 처음 설치하기
 
@@ -37,7 +37,7 @@ source install/local_setup.bash
 python3 -B src/parcel_interfaces/test/test_turntable_serial.py
 ```
 
-`BENCH`, `ROBOT` 두 줄이 `passed`로 끝나고 `Read-only: STATUS and WHERE only`가 출력되면 통과다.
+`BENCH` 한 줄과 `ROBOT` 두 줄(일반 인계, 판독 실패 반출)이 `passed`로 끝나고 `Read-only: STATUS and WHERE only`가 출력되면 통과다.
 
 ## 2. USB로 연결해 조회만 하기
 
@@ -83,7 +83,7 @@ ros2 topic echo /inspection/state std_msgs/msg/String --field data --full-length
 
 ## 3. 펌웨어 모드와 판 위치
 
-다운로드 원본 `TalkFile_RotaryInspectionBench_ObjectData.zip_5406.zip`의 `RotaryInspectionBench/BenchConfig.h`는 `OperatingMode::Bench`다. 실제로 업로드된 모드는 위 조회 결과를 따른다. 통합 운전에는 보드 담당이 같은 파일의 `kOperatingMode`를 `OperatingMode::Robot`으로 선택해 빌드하고 올린 뒤 `mode=ROBOT`을 확인해야 한다. 원본 ZIP과 실제 보드에는 이번 작업으로 변경한 내용이 없다.
+개발 당시 펌웨어의 `RotaryInspectionBench/BenchConfig.h`는 `OperatingMode::Bench`다. 실제로 업로드된 모드는 위 조회 결과를 따른다. 통합 운전에는 보드 담당이 같은 파일의 `kOperatingMode`를 `OperatingMode::Robot`으로 선택해 빌드하고 올린 뒤 `mode=ROBOT`을 확인해야 한다. 원본 ZIP과 실제 보드에는 이번 작업으로 변경한 내용이 없다.
 
 115200 baud, 8N1, ASCII, 송신 LF, 수신 CRLF 또는 LF. BENCH는 단발 명령에 번호를 붙이지 않는다. ROBOT은 HOME·INDEX·SPIN에만 1부터 증가하는 번호를 붙인다. `session`은 연결 구간, `request_id`는 동작 번호, `index_seq`는 큰 원판의 누적 회전 횟수다. 물체 ID와 각각 따로 관리한다.
 
@@ -137,6 +137,20 @@ ros2 topic echo /inspection/events std_msgs/msg/String --field data --full-lengt
 ```json
 {"source":"panda","session":"example","after":4,"id":"OBJ_004","picked":true,"arm_clear":true,"empty":true}
 ```
+
+### 라벨을 읽지 못한 물체의 별도 반출
+
+검사 PC 안에서 다음 세 상태를 구분한다. 가상 시리얼 시험에서 확인할 수 있다. 실물 시연에서는 세 번째 물체의 등급을 확정하지 못해 멈췄다.
+
+| 관측 | 프로그램의 응답 | 후속 처리 |
+|---|---|---|
+| 검사 중에 `label=UNKNOWN`만 수신 | `LABEL_PENDING` | 판독이 끝날 때까지 대기 |
+| 검사 위치에서 규격이 확인된 물체에 `label=UNKNOWN`, `status=unclassified`, `tray_stopped=true` 수신 | `REMOVAL_REQUIRED` | 물체 ID와 치수를 실제 받침 번호에 연결해 보존. 일반 적재 계획은 금지 |
+| 한 칸 이송 후 인계 위치에서 같은 물체의 새 자세를 확인 | `REMOVAL_READY`, `can_remove=true`, `can_plan=false` | 별도 반출 후보로만 취급 |
+
+별도 반출 확인에는 위의 Panda 응답에 `"destination":"REJECT"`를 추가한다. 물체와 회차가 맞고 파지·퇴피·빈 판 확인이 모두 있어야 해당 판을 비운다. 여기서 `REJECT`는 목적지 값이다. 잘못된 메시지를 거절했을 때의 이벤트 이름도 같으므로 필드를 구분한다.
+
+이 분기는 검사 PC 내부의 상태 처리까지 제공한다. 네 칸 실습의 `relay`는 별도 반출 요청을 Panda에 전달하지 않는다. 실물에서 별도 반출 동작을 하려면 별도 지령과 경로 검증이 필요하다.
 
 ## 5. 명령과 완료 조건
 

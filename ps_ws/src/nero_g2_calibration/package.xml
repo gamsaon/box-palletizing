@@ -3,7 +3,7 @@
   <name>nero_g2_calibration</name>
   <version>0.1.0</version>
   <description>Fixed supply camera eye-to-hand calibration for a NERO wrist-mounted checkerboard.</description>
-  <maintainer email="ksn@example.invalid">ksn</maintainer>
+  <maintainer email="palletizing@example.invalid">Palletizing team</maintainer>
   <license>UNLICENSED</license>
 
   <buildtool_depend>ament_python</buildtool_depend>

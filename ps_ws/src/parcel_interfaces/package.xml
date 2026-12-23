@@ -5,7 +5,7 @@
   <name>parcel_interfaces</name>
   <version>0.1.0</version>
   <description>ROS 2 work interfaces and mock workflow for the parcel palletizing cell.</description>
-  <maintainer email="ksn@example.invalid">ksn</maintainer>
+  <maintainer email="palletizing@example.invalid">Palletizing team</maintainer>
   <license>UNLICENSED</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>

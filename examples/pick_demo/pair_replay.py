@@ -11,13 +11,13 @@ from auto_station import Receiver
 from auto_supply import objects
 from nero_feed import Feed
 from inspection_result import source_object
-from pair_cycle import PairQueue, Reading
+from pair_cycle import PairQueue
 from parcel_store import check, encode, open_store
 
 
 def replay(estimator, render, scene):
     """Read new synthetic frames for each check, including the remaining item."""
-    from hover_camera import observation
+    from local_vision import preview_pair
 
     tick = 0
 
@@ -26,11 +26,7 @@ def replay(estimator, render, scene):
         tick += 1
         frames = [(t + tick * 10**9, image, depth)
                   for t, image, depth in render(items, seed=tick)]
-        rows = estimator.estimate(frames)
-        obs = {z: observation(row, estimator.transform, source='isolated')
-               for z, row in rows.items() if row['status'] == 'candidate'}
-        empty = frozenset(z for z in rows if rows[z]['status'] == 'empty')
-        return Reading(rows, obs, empty, {}, None, frames[0][0], frames[-1][0])
+        return preview_pair(frames, estimator)
 
     queue = PairQueue()
     first = scan(scene)

@@ -22,35 +22,35 @@ from grid_policy import planning_order
 from shape_hover import PrismTarget
 from side_entry import G2_BODY_FACE_MM, JOINTS, SideEntry
 from slot_pick import Item, endpoint
-from supply_grid import CENTRES, CORNERS, HALF_SIDE, Layout, SAMPLES, station, station_clearance
+from supply_grid import CENTRES, CORNERS, HALF_SIDE, ZONES, Layout, SAMPLES, station, station_clearance
 from test_cycle import SyntheticCell
 
 
 def placements(snapshot, *, frozen=False):
     if snapshot is None:
-        for key, centre in zip(("B1", "B3", "H1", "C4"), CENTRES):
+        for key, centre in zip(("B3", "C4"), CENTRES):
             yield SAMPLES[key][0], key, centre, np.array([1., 0., 0.])
         return
     rows = snapshot["zones"]
-    if [r["zone"] for r in rows] != [1, 2, 3, 4]:
-        raise ValueError('Need all four zones')
+    if tuple(r["zone"] for r in rows) != ZONES:
+        raise ValueError('Need both active zones')
     if frozen:
-        # A hypothetical layout only. Its four measurements may have different
+        # A hypothetical layout only. Its two measurements may have different
         # timestamps, and we have no evidence about the rest of the live scene.
         if (snapshot["depth_stamp_ns"] is not None or snapshot["outside"] is not None
                 or not all(r.get("locked") and r["grasp_preview"]["preview_only"] is True
                            and r["status"] in ("matched", "estimated", "measured_only")
                            and len(r["items"]) == 1 and r["object_id"] == r["items"][0]["object_id"]
-                           for r in rows) or len({r["object_id"] for r in rows}) != 4):
-            raise ValueError("Need four distinct frozen display records")
+                           for r in rows) or len({r["object_id"] for r in rows}) != len(ZONES)):
+            raise ValueError("Need two distinct frozen display records")
     else:
         if snapshot["outside"] or snapshot["stamp_ns"] != snapshot["depth_stamp_ns"]:
-            raise ValueError('Need one synchronized four-zone observation')
+            raise ValueError('Need one synchronized two-zone observation')
         if any(row["status"] not in ("matched", "empty", "pending", "held", "unrecognized") for row in rows):
             raise ValueError('Check visibility, mat and occupancy before planning')
     seen = set()
     for number in planning_order(rows):
-        idx = number-1
+        idx = ZONES.index(number)
         row = rows[idx]
         if len(row["items"]) != 1:
             raise ValueError('Each selected square needs one current object')
@@ -179,8 +179,8 @@ def run(cfg, peer, snapshot, *, frozen=False):
                   'width', round(width, 2), 'states', checks)
         assert not (peer.commands or peer.writes or peer.reserved)
         print('Verified sequence candidates', feasible, 'first', feasible[0] if feasible else 'WAIT')
-        if snapshot is None and len(feasible) != 4:
-            raise RuntimeError('Not all four nominal centres have a path')
+        if snapshot is None and len(feasible) != len(ZONES):
+            raise RuntimeError('Check paths to both active centres')
         print('Checked from camera_ready with open jaws, no actuation')
     finally:
         mission.destroy_node()

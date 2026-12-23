@@ -106,7 +106,7 @@ def until(node, predicate, timeout=4.0):
         rclpy.spin_once(node, timeout_sec=0.02)
 
 
-def exercise(mode, monitor=False):
+def exercise(mode, monitor=False, unreadable=False):
     board = Board(mode)
     bridge = subprocess.Popen(['ros2', 'run', 'parcel_interfaces', 'turntable_serial',
                                *REMAP, '-p', f'port:={board.path}',
@@ -234,21 +234,46 @@ def exercise(mode, monitor=False):
             send(vision, observe(labeled, n-1), 'LABEL_PENDING')
             load(object_on('B', 3), n-1)
             assert not result(request('INDEX', session, n, True, True)).success
-            send(vision, observe(labeled, n-1, tray_stopped=True), 'LABEL_CONFIRMED')
+            if unreadable:
+                pending_label = send(vision, observe(one, n-1, tray_stopped=True), 'LABEL_PENDING')
+                assert not pending_label['inspection_complete']
+                assert not result(request('INDEX', session, n, True, True)).success
+                send(vision, observe(one, n-1, status='unclassified'), 'REJECT')
+                notice = send(vision, observe(one, n-1, tray_stopped=True, status='unclassified'),
+                              'REMOVAL_REQUIRED')
+                assert notice['inspection_complete'] and notice['removal_required']
+                assert not notice['label_confirmed'] and not notice['can_remove']
+                assert notice['removals']['PLATE_1'] == dict(id='A', size_mm=[64,64,60])
+                send(vision, observe(labeled, n-1, tray_stopped=True), 'REJECT')
+            else:
+                send(vision, observe(labeled, n-1, tray_stopped=True), 'LABEL_CONFIRMED')
+            assert not result(request('SPIN', session, n, True)).success
             nxt = run('INDEX', n)
             out = event_for('INDEX_DONE', n)
             assert out['plate_at_exit'] == 'PLATE_1' and not out['can_plan']
             pick = dict(source='panda', session=session, after=n, id='A',
                         arm_clear=True, picked=True, empty=True)
             send(panda, pick, 'REJECT')
-            assert send(vision, observe(labeled, n), 'EXIT_OBSERVED')['can_plan']
+            if unreadable:
+                assert not out['can_remove'] and out['objects']['PLATE_1']['pose'] is None
+                send(vision, observe(labeled, n), 'REJECT')
+                send(vision, observe(one, n-1), 'REJECT')
+                send(vision, observe(dict(one, pose=None), n), 'EXIT_PENDING')
+                pick['destination'] = 'REJECT'
+                send(panda, pick, 'REJECT')
+                exit_event = send(vision, observe(one, n), 'REMOVAL_READY')
+                assert exit_event['can_remove'] and not exit_event['can_plan']
+                send(panda, dict(pick, destination='PALLET'), 'REJECT')
+            else:
+                assert send(vision, observe(labeled, n), 'EXIT_OBSERVED')['can_plan']
             send(vision, observe(object_on('B', 3, 'NORMAL'), n, tray_stopped=True),
                  'LABEL_CONFIRMED')
             load(object_on('C', 2), n)
             assert not result(request('INDEX', session, nxt.next_id, True, True)).success
             send(panda, dict(pick, empty=False), 'REJECT')
             picked = send(panda, pick, 'PLATE_EMPTY')
-            assert 'PLATE_1' not in picked['objects']
+            assert 'PLATE_1' not in picked['objects'] and not picked['removals']
+            assert not picked['can_remove']
             send(panda, pick, 'REJECT')
             n = nxt.next_id
         pending = request('INDEX', session, n, True, True)
@@ -288,7 +313,7 @@ def exercise(mode, monitor=False):
         until(node, lambda: states[-1]['session'] != session)
         assert not states[-1]['stopped'] and not states[-1]['can_plan']
         assert not result(request('STATUS')).success
-        print(f'{mode}: PTY + ROS services, topics, duplicate, STOP, timeout, reboot, '
+        print(f'{mode} unreadable={unreadable}: PTY + ROS services, topics, duplicate, STOP, timeout, reboot, '
               'invalid ACK/STATUS/WHERE, stale connection passed', flush=True)
     finally:
         import signal
@@ -303,5 +328,6 @@ if __name__ == '__main__':
     rclpy.init(args=REMAP)
     for operating_mode in ('BENCH', 'ROBOT'):
         exercise(operating_mode)
+    exercise('ROBOT', unreadable=True)
     exercise('ROBOT', monitor=True)
     rclpy.shutdown()

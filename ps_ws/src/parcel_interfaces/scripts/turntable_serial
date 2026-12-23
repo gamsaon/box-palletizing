@@ -113,18 +113,18 @@ class Turntable(Node):
     def publish(self, event=None, **detail):
         s = self.status
         valid = self.confirmed()
-        data = self.flow.tracker.snapshot()
+        data = self.flow.snapshot()
         if not valid:
             data.update(stopped=False, station=None, index_seq=None, plate_at_entry=None,
                         plate_at_inspection=None, plate_at_exit=None, can_plan=False,
-                        handoff_issues=['UNVERIFIED_STOP'])
+                        can_remove=False, handoff_issues=['UNVERIFIED_STOP'])
         elif s.mode == 'BENCH':
             # Display the mechanical map only. BENCH has no numbered transactions.
             data.update(stopped=True, station=s.station, index_seq=s.sequence,
                         plate_at_entry=INSPECTION_ORDER[(s.station + 1) % 3],
                         plate_at_inspection=INSPECTION_ORDER[s.station],
                         plate_at_exit=INSPECTION_ORDER[(s.station - 1) % 3],
-                        last_id=None, can_plan=False, handoff_issues=['BENCH_MODE'])
+                        last_id=None, can_plan=False, can_remove=False, handoff_issues=['BENCH_MODE'])
         data.update(session=self.session, mode=s.mode if s else None,
                     board_station=s.station if s else None,
                     board_index_seq=s.sequence if s else None,
@@ -134,7 +134,9 @@ class Turntable(Node):
                     next_id=self.last_id + 1 if self.last_id < MAX_ID else 0,
                     pending=self.motion.command if self.motion else None,
                     load_accepted=valid and self.flow.loaded,
-                    label_confirmed=valid and self.flow.scanned)
+                    label_confirmed=valid and self.flow.scanned,
+                    removal_required=valid and self.flow.unclassified,
+                    inspection_complete=valid and (self.flow.scanned or self.flow.unclassified))
         self.state_pub.publish(String(data=json.dumps(data, allow_nan=False)))
         if event:
             data.update(event=event, **detail)

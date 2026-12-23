@@ -98,12 +98,13 @@ class BenchTracker:
         # 재관측 실패 시 pose=null 또는 label=UNKNOWN도 그대로 반영하여 인계를 막는다.
         self.plates[item.location] = item
 
-    def confirm_pick(self, object_id: str, after: int) -> ObjectData:
+    def confirm_pick(self, object_id: str, after: int, *, remove_unreadable: bool = False) -> ObjectData:
         """Panda가 집고 판이 비었음을 확인한 후에만 호출한다."""
         self._require_current(after)
         plate = self._plate(-1)
         item = self.plates.get(plate)
-        if not item or item.id != object_id or item.handoff_issues(plate, self.stopped):
+        expected = ["LABEL_UNKNOWN"] if remove_unreadable else []
+        if not item or item.id != object_id or item.handoff_issues(plate, self.stopped) != expected:
             raise ValueError("인계 가능한 물체와 다릅니다")
         self.picked_ids.add(item.id)
         del self.plates[plate]

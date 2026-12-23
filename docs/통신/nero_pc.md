@@ -1,14 +1,8 @@
 # NERO PC · 공급 전송과 검사·적재 보고 수신
 
+이 문서는 네 칸 ROS 2 실습용입니다. ②·④ 두 칸 인계는 [README.md](../../pc_link/README.md)에서 장비 없이 시험할 수 있습니다.
+
 이 PC가 공급 물체 네 개의 ID와 치수를 검사 PC로 보냅니다. 검사 PC와 Panda PC가 각각 이 PC에 완료 결과를 돌려줍니다.
-
-**기존 NERO 개발 노트북**에서는 이미 설치된 Humble 컨테이너를 사용합니다. 프로젝트 최상위 폴더에서 아래 명령을 실행합니다. 이 경우 2절과 이후 명령의 `python3 -B pc_link/station.py` 부분은 `bash pc_link/run_humble.sh`로 바꾸고 호스트에서 Humble을 불러오는 줄은 생략하세요. 네트워크 설정은 1절과 같습니다.
-
-```bash
-cd "$HOME/development/projects/cobot_design/box_palletizing"
-bash pc_link/run_humble.sh nero check
-bash pc_link/run_humble.sh nero listen
-```
 
 ## 1. 이 PC에서 한 번 준비
 

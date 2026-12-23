@@ -193,8 +193,42 @@
       "stop_halts_relay": true
     }
   },
-  "archives_sha256": {
+  "original_archives_sha256": {
     "parcel_link.zip": "b9f51fdeee1794a01e08b8dae8c23af7344679eb1b0d5664bebe2e4ef8ed6676",
     "turntable_bridge.zip": "18417a276baf8326dd38a8cca4fa081d103c0ad497721a9a24575748e60edaf0"
+  },
+  "archive_check": {
+    "local_date": "2026-12-23",
+    "source_matches": {
+      "parcel_link.zip": 24,
+      "turntable_bridge.zip": 33
+    },
+    "ros": false,
+    "hardware": false,
+    "tests_passed_in_repository_and_unpacked_parcel_link": {
+      "test_auto_supply.py": 4,
+      "test_auto_station.py": 7,
+      "test_pair_link.py": 5,
+      "test_parcel_link.py": 15,
+      "test_station.py": 6
+    }
+  },
+  "archives_sha256": {
+    "parcel_link.zip": "dd1409b8683fa96714325e48d49645fbf49cfd8a12093c8b30ca26159f288fc9",
+    "turntable_bridge.zip": "9d9cd375ef9726e1a0a43f7aa8a5f24eecedc30eac9cdba4b41d86d702b3ce3b"
+  },
+  "isolated_ros_check": {
+    "local_date": "2026-12-23",
+    "environment": "ROS 2 Humble, local loopback only, no device mounts",
+    "hardware": false,
+    "four_zone_round_trip": "4 objects, duplicate rejected, read back after shutdown",
+    "synthetic_bottom_camera_tests": 7,
+    "turntable_bridge_zip": [
+      "colcon build",
+      "BENCH",
+      "ROBOT normal",
+      "ROBOT unreadable",
+      "read-only STATUS and WHERE"
+    ]
   }
 }

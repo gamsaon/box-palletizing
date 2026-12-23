@@ -47,7 +47,7 @@ python examples/pick_demo/run.py --gui-test --preview my_pick_preview.png
 
 1. 두 칸에서 15쌍씩 처리한 결과를 [auto_supply.py](../../pc_link/auto_supply.py)에서 ID와 팀 규격으로 변환한다. 합성 관측은 `isolated`로 구분한다.
 2. [nero_feed.py](../../pc_link/nero_feed.py)와 [auto_station.py](../../pc_link/auto_station.py)가 같은 프로세스 안에서 요청과 저장 응답을 주고받는다. ②의 `NERO_01_2`와 ④의 `NERO_01_4`를 임시 SQLite에 저장한 후 첫 응답을 누락시킨다. 재전송해도 두 건만 남고 각 ID로 다시 조회할 수 있어야 한다.
-3. [pair_cycle.py](../../rgbd_training/pair_cycle.py)에서 ④의 처리와 원위치 복귀를 모의한다. ④가 비고 ②에 같은 상자가 남은 영상을 새로 그려 ②를 확인한다. 이어서 두 칸 모두 빈 영상이 들어와야 새 묶음을 받을 수 있다.
+3. [pair_cycle.py](../../rgbd_training/pair_cycle.py)에서 ④의 처리와 원위치 복귀를 모의한다. ④가 비고 ②에 같은 상자가 남은 영상을 새로 그려 ②를 확인한다. 이어서 [local_vision.py](../../rgbd_training/local_vision.py)가 두 칸의 무늬판이 보이고 15프레임 모두에서 빈 상태가 유지됐는지 확인해야 새 묶음을 받을 수 있다.
 
 정상 실행 시 아래 두 줄을 볼 수 있다. 첫 줄의 순서는 저장 목록, 두 번째 줄의 순서는 모의 집기 순서다.
 
@@ -57,6 +57,8 @@ Pair replay | simulated pickup 4 -> 2 | both empty | waiting for batch 2
 ```
 
 `--test`는 13개 규격의 26가지 자세를 두 칸에서 일곱 각도로 바꿔 파지점 계산을 검증한다. 육각기둥은 모서리가 G2 팁 설계의 V자 홈과 나란한지도 검사한다. 이 시험은 도형과 좌표 계산을 검증하며 364가지 실물 파지 시험을 뜻하지 않는다.
+
+두 칸의 인식 상태를 고정하고 해제하는 과정, 가림과 오래된 프레임의 처리, 검증용 배치 52쌍과 단일 물체 104건의 구성도 검사한다. 배치 구성 검사는 정답표의 조합과 촬영 조건을 확인한다. 공개 예제로 현장 사진 104건을 다시 분류하지는 않는다. `--gui-test`는 모의 입력으로 보정창, 키보드 조작과 부하 표시를 확인한다.
 
 ### 하부 촬영과 안착 위치 미리보기
 
@@ -112,4 +114,4 @@ python inspection_demo/transfer_preview.py --model C3 --bottom-z 165
 | 실물 가중치 | `rgbd_training/runs/field_finetune/exports/{black,white,joint}.pt`, `rgbd_training/runs/field_finetune/evaluation/exploration.json`, `rgbd_training/runs/scene_hour/box_catalog.pt`. 현장 기준면·기기·판정 코드와 함께 검증된 조합이 필요하다. |
 | 제어 환경 | ROS 2 Humble과 MoveIt 2가 있는 현장 컨테이너, NERO·G2 드라이버, 로봇 모델과 셀 메시, 두 CAN 어댑터. 외부 SDK 및 전용 기반 이미지는 포함하지 않았다. |
 
-공개본에서 `/home/operator`와 `SET_*`는 자리표시자다. 원래 장치의 번호나 보정값을 공개하지 않는다. 이 경로는 집어서 들어 올리는 단계에서 끝난다. 검사대 안착, 다른 PC의 진행 허가와 Panda 적재는 이 예제의 검증 범위 밖이다.
+공개본에서 `/home/operator`와 `SET_*`는 자리표시자다. 원래 장치의 번호나 보정값을 공개하지 않는다. 이 집기 경로는 물체를 들어 올리는 단계에서 끝난다. [이송 모의시험](../../inspection_demo/README.md)에서는 따로 만든 가상 응답을 사용해 ④와 ②의 인계 순서를 확인한다. 검사대 안착, 다른 PC의 진행 허가와 Panda 적재는 이 예제의 검증 범위 밖이다.
